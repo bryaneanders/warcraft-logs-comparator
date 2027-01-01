@@ -45,6 +45,9 @@ forgives missing letters.
   requests, and **Remove** or the Delete key takes it out. Repeating the same fight, player and measure updates its entry
 - **Sidebar**: drag its edge to change its width, or the line between its two lists to share the height. Double-click
   either to undo that. **Move** puts it on the other side. The layout is remembered
+- **From** and **to** limit the open report to a part of the fight, such as 1:00 to 2:30, without using requests.
+  Everyone is compared over the same times, counted from their own pull, so phases can start at different moments. Top
+  players whose fight ended before half of that part was over are left out
 - **Copy as text** copies the open page
 
 ## Running from source
@@ -56,7 +59,7 @@ Needs Python 3.13 or newer and no packages. Linux may need Tkinter: `sudo apt in
     python3 compare.py CODE --fight 14 --player Name
 
 The command line uses the key saved by the window, or `WCL_API_KEY`. Run `python3 compare.py --help` for its options,
-such as `--top`, `--each`, `--timing` and `--cooldowns`.
+such as `--start`, `--end`, `--top`, `--each`, `--timing` and `--cooldowns`.
 
 ## Reading the report
 
@@ -67,7 +70,7 @@ such as `--top`, `--each`, `--timing` and `--cooldowns`.
   rest look late. Within 3 seconds counts as on time. Warcraft Logs doesn't say what a major cooldown is, so the app picks
   abilities that most top players use at least 40 seconds apart, leaving out common defensives and movement.
 
-Warcraft Logs limits how many requests you can make. A first comparison uses about 5 per top player; top logs are then
+Warcraft Logs limits how many requests you can make. A first comparison uses about 6 per top player, or a few more for healers; top logs are then
 kept on your computer, so repeating it uses only a few.
 
 ## Building

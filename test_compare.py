@@ -237,6 +237,131 @@ class Report(unittest.TestCase):
         self.assertNotIn("Compared with", text)
 
 
+class TimeRange(unittest.TestCase):
+    def test_reads_times(self):
+        for text, seconds in (("1:30", 90), (" 0:05 ", 5), ("90", 90), ("", None), (None, None), ("12:00", 720)):
+            self.assertEqual(c.parse_time(text), seconds)
+        for text in ("1:5", "1.5", "-3", "abc", "1:2:3", ":30"):
+            with self.assertRaises(c.UserError):
+                c.parse_time(text)
+
+    def test_window(self):
+        self.assertEqual(c.pick_window(60, 90, 300.4), (60, 90))
+        self.assertEqual(c.pick_window(60, None, 300.4), (60, 300.4))
+        self.assertEqual(c.pick_window(60, 900, 300.4), (60, 300.4))
+        for start, end in ((None, None), (0, 300), (0, 900)):  # 300 is how the whole fight's length is shown
+            self.assertIsNone(c.pick_window(start, end, 300.4))
+        for start, end in ((300, None), (90, 90), (90, 60), (None, 0)):
+            with self.assertRaises(c.UserError):
+                c.pick_window(start, end, 300.4)
+
+    def comparison(self):
+        """A 150-second fight compared with top players whose fights lasted 50, 100 and 200 seconds.
+
+        Everyone hits for 100 and casts once every 10 seconds, and their pet hits for 10 alongside.
+        """
+        asked = []
+
+        def get(path, ttl=None, trim=None, **args):
+            asked.append(path)
+            start, end = args.get("start", 0), args.get("end", 0)
+            times = range(start, end, 10000)
+            if "summary" in path:
+                return {"composition": [{"id": 1, "type": "Hunter", "specs": [{"spec": "Survival"}]}]}
+            if "tables/casts" in path:
+                return {"entries": [{"name": "Shot", "guid": 7, "total": len(times)}]}
+            if "tables" in path:
+                return {"entries": [{"name": "Shot", "guid": 7, "actor": args["sourceid"], "total": 100 * len(times)},
+                                    {"name": "Wolf", "guid": 1, "total": 10 * len(times), "subentries": [
+                                        {"name": "Bite", "guid": 7, "actor": 99, "total": 10 * len(times)}]}]}
+            if "events" in path:
+                kind = "cast" if "casts" in path else "damage"
+                half = times[:len(times) // 2 + 1] if len(times) > 1 else times  # two pages
+                events = [{"timestamp": t, "type": kind, "sourceID": who, "ability": {"name": "Shot", "guid": 7},
+                           "amount": amount} for t in half
+                          for who, amount in ((args["sourceid"], 100), (99, 10))[:1 if kind == "cast" else 2]]
+                page = {"events": events, "nextPageTimestamp": half[-1] + 10000 if half[-1] + 10000 < end else None}
+                return trim(page) if trim else page
+            if path == "classes":
+                return [{"id": 3, "name": "Hunter", "specs": [{"id": 2, "name": "Survival"}]}]
+            if "rankings" in path:
+                return {"rankings": [{"name": n, "reportID": n, "fightID": 1, "total": 1}
+                                     for n in ("50", "100", "200")]}
+            name = path.rsplit("/", 1)[1]
+            return {"fights": [{"id": 1, "start_time": 7000, "end_time": 7000 + int(name) * 1000}],
+                    "friendlies": [{"id": 5, "name": name, "type": "Hunter", "fights": [{"id": 1}]}]}
+        fight = {"id": 1, "boss": 9, "name": "Boss", "difficulty": 5, "kill": True, "start_time": 5000,
+                 "end_time": 155000}
+        player = {"id": 1, "name": "Zed", "type": "Hunter"}
+        return c.build_comparison(mock.Mock(get=get), c.Link("mine", "1", 1, None), fight, player, timing=True), asked
+
+    def test_any_part_without_more_requests(self):
+        whole, asked = self.comparison()
+        before = len(asked)
+        part = whole.cut(60, 120)
+        self.assertEqual(part.me.window, (60, 120))
+        self.assertEqual([(e["name"], e["total"]) for e in part.me.output], [("Shot", 600), ("Wolf", 60)])
+        self.assertEqual(part.me.casts[0]["total"], 6)
+        self.assertEqual(part.me.rate, 11)
+        # The 50-second fight never got there, and the 100-second one counts for the part it covers.
+        self.assertEqual([(p.name, p.window, p.rate) for p in part.tops],
+                         [("100", (60, 100), 11), ("200", (60, 120), 11)])
+        self.assertEqual((part.fight, part.title), ("1:00-2:00 of Boss (Mythic)",
+                                                    "Zed, Survival Hunter: 1:00-2:00 of Boss (Mythic)"))
+        self.assertIn("Fight length        2:30", part.page())
+        self.assertIn("Left out 1 top player whose", part.page())
+        self.assertNotIn("Left out", part.page(part.tops[0]))
+        self.assertEqual(len(asked), before)
+        self.assertEqual(whole.me.rate, 11)  # the original is untouched
+        self.assertEqual(whole.fight, "Boss (Mythic)")
+
+    def test_whole_fight_is_the_original(self):
+        whole, _ = self.comparison()
+        self.assertIs(whole.cut(), whole)
+        self.assertIs(whole.cut(0, 150), whole)
+
+    def test_nobody_lasted_that_long_or_no_events(self):
+        whole, _ = self.comparison()
+        whole.tops.pop()
+        with self.assertRaisesRegex(c.UserError, "lasted that long"):
+            whole.cut(130, 150)
+        whole.me.hits = {}
+        self.assertFalse(whole.can_cut)
+        with self.assertRaisesRegex(c.UserError, "older version"):
+            whole.cut(10, 20)
+
+    def test_parts_add_up_to_the_sites_total(self):
+        # The site counted 300 although the events only add up to 200, and has no events for the other ability.
+        p = c.Performance("x", 100, [{"name": "A", "guid": 1, "actor": 2, "total": 300, "overheal": 40},
+                                     {"name": "B", "guid": 9, "actor": 2, "total": 100}], [],
+                          hits={"1:2": [[10, 50, 0], [60, 150, 20]]})
+        first, second = p.cut(0, 50), p.cut(50, 100)
+        self.assertEqual([e["total"] for e in first.output], [75, 50])
+        self.assertEqual([e["total"] for e in second.output], [225, 50])
+        self.assertEqual([e["overheal"] for e in second.output], [40, 0])
+
+    def test_reads_events_like_the_site_does(self):
+        def event(kind, target, t=1500, **extra):
+            return {"type": kind, "timestamp": t, "sourceID": 2, "targetID": target, "ability": {"guid": 1}, **extra}
+        page = {"events": [event("heal", 5, amount=10, overheal=3), event("heal", 99, amount=1000),
+                           event("absorbed", 5, amount=5), event("removebuff", 5, absorb=7),
+                           event("damage", 5, 2500, amount=4, absorbed=2)]}
+        self.assertEqual(c.read_hits(page, 500, {5}), {"1:2": [[1, 15, 10], [2, -6, 0]]})
+        page = {"events": [event("damage", 99, amount=4, absorbed=2)]}
+        self.assertEqual(c.read_hits(page, 500, None), {"1:2": [[1, 6, 0]]})
+
+    def test_cooldowns_are_matched_before_cutting(self):
+        def part(name, *uses):
+            return c.Performance(name, 60, [entry("A", 1, 100)], [], timeline={"CD": list(uses), "Late": [200]},
+                                 start=100, length=300)
+        me, top = part("me", 5, 95, 155, 250), part("t", 5, 105, 150, 250)
+        cds = c.compare_timing(["CD", "Late"], me, [top])
+        self.assertEqual([cd.name for cd in cds], ["CD"])
+        self.assertEqual([(u.mine, u.top, u.note) for u in cds[0].uses],
+                         [(95, 105, "10s early"), (155, 150, "5s late")])
+        self.assertEqual((cds[0].my_count, cds[0].top_count), (1, 2))
+
+
 def timed(name, seconds, phases=(), **timeline):
     return c.Performance(name=name, seconds=seconds, output=[entry("A", 1, 100)], casts=[], timeline=timeline,
                          phases=list(phases))
