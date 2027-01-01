@@ -1,6 +1,8 @@
+import tempfile
 import time
 import tkinter as tk
 import unittest
+from pathlib import Path
 from unittest import mock
 
 import compare as c
@@ -36,6 +38,14 @@ class Gui(unittest.TestCase):
         except tk.TclError:
             self.skipTest("no display")
         self.root.withdraw()
+        key = mock.patch.object(c, "load_key", return_value="k")
+        self.load_key = key.start()
+        self.addCleanup(key.stop)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        zoom = mock.patch.object(gui, "ZOOM_FILE", Path(folder.name) / "zoom.txt")
+        zoom.start()
+        self.addCleanup(zoom.stop)
         self.addCleanup(self.root.destroy)
         self.app = gui.App(self.root)
 
@@ -212,6 +222,42 @@ class Gui(unittest.TestCase):
         self.assertEqual(picked, [])
         picker.enter()  # nothing highlighted: compare
         self.assertEqual(picked, [["Burst", "Nova"]])
+
+    def test_first_load_asks_for_a_key_then_carries_on(self):
+        self.load_key.return_value = None
+        self.app.url.set(LINK)
+        self.app.load()
+        dialog = self.app.key_dialog
+        with mock.patch.object(c, "save_key") as save, mock.patch.object(c, "load_report", return_value=REPORT):
+            dialog.key.set("My client")
+            dialog.save()
+            save.assert_not_called()
+            dialog.key.set(" " + "a1" * 16 + " ")
+            dialog.save()
+            save.assert_called_once_with("a1" * 16)
+            self.wait()
+        self.assertFalse(dialog.winfo_exists())
+        self.assertIn("Report loaded", self.status())
+
+    def test_page_scales_with_the_display(self):
+        sheet = self.app.sheet
+        sheet.show(lambda s: s.table([gui.Column("A", 100)], [["x"]]))
+        normal = sheet.canvas.bbox("all")
+        sheet.zoom(2)
+        self.assertAlmostEqual(sheet.canvas.bbox("all")[3] / normal[3], 2, delta=0.1)
+
+    def test_zoom_steps_stop_at_the_ends_and_are_remembered(self):
+        self.app.zoom_by(1)
+        self.assertEqual((self.app.zoom, self.app.zoom_button.cget("text")), (1.1, "110%"))
+        self.assertEqual(self.app.saved_zoom(), 1.1)
+        for _ in range(20):
+            self.app.zoom_by(1)
+        self.assertEqual(self.app.zoom, gui.ZOOMS[-1])
+        for _ in range(20):
+            self.app.zoom_by(-1)
+        self.assertEqual(self.app.zoom, gui.ZOOMS[0])
+        gui.ZOOM_FILE.write_text("nonsense")
+        self.assertEqual(self.app.saved_zoom(), 1)
 
     def test_copies_the_open_page(self):
         self.load()

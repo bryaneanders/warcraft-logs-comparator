@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Window for comparing a Warcraft Logs player with the top players of their spec."""
 
+import contextlib
 import queue
+import sys
 import threading
 import tkinter as tk
 import webbrowser
@@ -11,8 +13,10 @@ from tkinter import font, ttk
 import compare as c
 from search import SearchBox, search
 from sheet import (AHEAD, AHEAD_TEXT, BEHIND_TEXT, LINE, MUTED, STRIPE, SURFACE, TEXT, WINDOW, Cell, Column, Sheet,
-                   pick_family)
+                   display_scale, pick_family)
 
+ZOOMS = (0.5, 0.67, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3)
+ZOOM_FILE = c.user_folder("config") / "zoom.txt"
 METRICS = {"Automatic": None, "Damage (DPS)": "dps", "Healing (HPS)": "hps"}
 # The game's class colours, with the darkest ones lightened to stay readable on a dark background.
 CLASS_COLORS = {
@@ -36,9 +40,9 @@ def signed(value, text):
     return Cell(text, BEHIND_TEXT if value < 0 else AHEAD_TEXT if value > 0 else TEXT)
 
 
-def apply_theme(root, family):
+def apply_theme(root, family, scale):
     for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont"):
-        font.nametofont(name).configure(family=family, size=10)
+        font.nametofont(name).configure(family=family, size=-round(13 * scale))
     root.configure(bg=WINDOW)
     root.option_add("*TCombobox*Listbox.background", SURFACE)
     root.option_add("*TCombobox*Listbox.foreground", TEXT)
@@ -72,12 +76,13 @@ def apply_theme(root, family):
     style.configure("TCheckbutton", indicatorbackground=SURFACE, indicatorforeground="#ffffff", indicatormargin=6)
     style.map("TCheckbutton", background=[("active", WINDOW)],
               indicatorbackground=[("selected", "#2a6fc4"), ("!selected", SURFACE)])
-    style.configure("Vertical.TScrollbar", background=LINE, troughcolor=SURFACE, bordercolor=SURFACE,
-                    lightcolor=LINE, darkcolor=LINE, arrowcolor=MUTED)
-    style.map("Vertical.TScrollbar", background=[("disabled", SURFACE), ("active", MUTED)],
-              lightcolor=[("disabled", SURFACE)], darkcolor=[("disabled", SURFACE)],
-              arrowcolor=[("disabled", SURFACE)])
-    style.configure("Treeview", background=SURFACE, fieldbackground=SURFACE, foreground=TEXT, rowheight=28,
+    for bar in ("Vertical.TScrollbar", "Horizontal.TScrollbar"):
+        style.configure(bar, background=LINE, troughcolor=SURFACE, bordercolor=SURFACE,
+                        lightcolor=LINE, darkcolor=LINE, arrowcolor=MUTED)
+        style.map(bar, background=[("disabled", SURFACE), ("active", MUTED)],
+                  lightcolor=[("disabled", SURFACE)], darkcolor=[("disabled", SURFACE)],
+                  arrowcolor=[("disabled", SURFACE)])
+    style.configure("Treeview", background=SURFACE, fieldbackground=SURFACE, foreground=TEXT, rowheight=round(28 * scale),
                     borderwidth=0)
     style.map("Treeview", background=[("selected", "#2a4a75")], foreground=[("selected", "#ffffff")])
     style.configure("Treeview.Heading", background=WINDOW, foreground=MUTED, relief="flat", padding=(6, 6))
@@ -195,6 +200,56 @@ def draw_timing(sheet, me, tops, cooldowns, them, color):
         sheet.paragraph("If you never used something, it may be a talent, race or item you don't have.")
 
 
+class KeyDialog(tk.Toplevel):
+    """Ask for the person's own Warcraft Logs key and pass it to done."""
+
+    PAGE = "https://www.warcraftlogs.com/profile"
+
+    def __init__(self, parent, done):
+        super().__init__(parent, bg=WINDOW, padx=20, pady=20)
+        self.done = done
+        self.title("Warcraft Logs API key")
+        self.resizable(False, False)
+        self.transient(parent)
+        wrap = round(440 * display_scale(self))
+        ttk.Label(self, wraplength=wrap, text=(
+            "This app reads logs with your own free Warcraft Logs key.\n\n"
+            "1.  Open your Warcraft Logs profile settings and sign in.\n"
+            "2.  Under Web API, enter any client name and copy the v1 client key.\n"
+            "3.  Paste it here.")).pack(anchor="w")
+        ttk.Button(self, text="Open Warcraft Logs settings", command=lambda: webbrowser.open(self.PAGE)).pack(
+            anchor="w", pady=(14, 16))
+        ttk.Label(self, text="v1 client key").pack(anchor="w")
+        self.key = tk.StringVar()
+        box = ttk.Entry(self, textvariable=self.key, show="•", width=50)
+        box.pack(fill="x", pady=(6, 8))
+        self.note = ttk.Label(self, wraplength=wrap, style="Muted.TLabel",
+                              text="It's saved on this computer only and sent only to Warcraft Logs.")
+        self.note.pack(anchor="w")
+        buttons = ttk.Frame(self)
+        buttons.pack(fill="x", pady=(18, 0))
+        ttk.Button(buttons, text="Save key", style="Main.TButton", command=self.save).pack(side="right")
+        ttk.Button(buttons, text="Cancel", command=self.destroy).pack(side="right", padx=8)
+        box.bind("<Return>", lambda e: self.save())
+        box.bind("<KP_Enter>", lambda e: self.save())
+        self.bind("<Escape>", lambda e: self.destroy())
+        box.focus()
+
+    def save(self):
+        key = self.key.get().strip()
+        # v1 keys are letters and digits only, so anything else is a name, a link or a v2 client ID.
+        if not (key.isascii() and key.isalnum() and len(key) >= 20):
+            self.note.configure(text="That doesn't look like a v1 client key, which is a long run of letters and "
+                                     "digits with no spaces or dashes.", foreground=BEHIND_TEXT)
+            return
+        try:
+            self.done(key)
+        except c.UserError as e:
+            self.note.configure(text=str(e), foreground=BEHIND_TEXT)
+            return
+        self.destroy()
+
+
 class CooldownPicker(tk.Toplevel):
     """Pick the abilities to compare. Calls done with a list of names, or None for the automatic choice."""
 
@@ -202,8 +257,9 @@ class CooldownPicker(tk.Toplevel):
         super().__init__(parent, bg=WINDOW, padx=16, pady=16)
         self.done = done
         self.title("Cooldowns to compare")
-        self.geometry("520x560")
-        self.minsize(420, 360)
+        scale = display_scale(self)
+        self.geometry(f"{round(520 * scale)}x{round(560 * scale)}")
+        self.minsize(round(420 * scale), round(360 * scale))
         self.transient(parent)
         players = [result.me, *result.tops]
         self.names = sorted({n for p in players for n in p.timeline}, key=str.casefold)
@@ -214,7 +270,7 @@ class CooldownPicker(tk.Toplevel):
         self.search = tk.StringVar()
         ttk.Label(self, text="Find an ability").pack(anchor="w")
         ttk.Label(self, text="Enter ticks the highlighted ability. With nothing highlighted, it compares your choice.",
-                  style="Muted.TLabel", wraplength=480).pack(side="bottom", anchor="w", pady=(10, 0))
+                  style="Muted.TLabel", wraplength=round(480 * scale)).pack(side="bottom", anchor="w", pady=(10, 0))
         box = ttk.Entry(self, textvariable=self.search)
         box.pack(fill="x", pady=(4, 10))
         self.box = box
@@ -231,7 +287,7 @@ class CooldownPicker(tk.Toplevel):
         for column, text, width, anchor in (("name", "Ability", 280, "w"), ("you", "Your uses", 90, "e"),
                                             ("top", "Top uses", 90, "e")):
             self.list.heading(column, text=text, anchor=anchor)
-            self.list.column(column, width=width, anchor=anchor, stretch=column == "name")
+            self.list.column(column, width=round(width * scale), anchor=anchor, stretch=column == "name")
         bar = ttk.Scrollbar(frame, orient="vertical", command=self.list.yview)
         self.list.configure(yscrollcommand=bar.set)
         bar.pack(side="right", fill="y")
@@ -309,17 +365,19 @@ class App:
     def __init__(self, root):
         self.root = root
         self.results = queue.Queue()
-        self.link = self.report = self.api = self.result = self.picker = None
+        self.link = self.report = self.api = self.result = self.picker = self.key_dialog = None
         self.loaded_url = ""
         self.fights, self.players = [], []
         self.chosen = None  # cooldown names picked by hand
         self.busy = False
 
         root.title("Top log comparator")
-        root.geometry("1280x860")
-        root.minsize(900, 520)
+        scale = display_scale(root)
+        root.geometry(f"{min(round(1280 * scale), root.winfo_screenwidth() - 40)}x"
+                      f"{min(round(860 * scale), root.winfo_screenheight() - 100)}")
+        root.minsize(round(900 * scale), round(520 * scale))
         family = pick_family(root)
-        apply_theme(root, family)
+        apply_theme(root, family, scale)
 
         form = ttk.Frame(root, padding=(16, 16, 16, 12))
         form.pack(fill="x")
@@ -369,30 +427,43 @@ class App:
         self.copy_button.pack(side="right")
 
         # Packed before the report so it stays visible when the window is small.
-        self.status = ttk.Label(root, padding=(16, 8), anchor="w", style="Muted.TLabel")
-        self.status.pack(side="bottom", fill="x")
+        footer = ttk.Frame(root, padding=(16, 8))
+        footer.pack(side="bottom", fill="x")
+        self.key_button = ttk.Button(footer, text="API key", command=self.ask_key)
+        self.key_button.pack(side="right", padx=(12, 0))
+        zoom = ttk.Frame(footer)
+        zoom.pack(side="right", padx=(12, 0))
+        ttk.Button(zoom, text="−", width=2, command=lambda: self.zoom_by(-1)).pack(side="left")
+        self.zoom_button = ttk.Button(zoom, width=5, command=lambda: self.set_zoom(1))
+        self.zoom_button.pack(side="left", padx=2)
+        ttk.Button(zoom, text="+", width=2, command=lambda: self.zoom_by(1)).pack(side="left")
+        self.status = ttk.Label(footer, anchor="w", style="Muted.TLabel")
+        self.status.pack(side="left", fill="x", expand=True)
 
         body = ttk.Frame(root, padding=(16, 0))
         body.pack(fill="both", expand=True)
+        mac = sys.platform == "darwin"
         side = ttk.Frame(body)
         side.pack(side="left", fill="y", padx=(0, 12))
-        ttk.Label(side, text="Find an ability (Ctrl+F)").pack(anchor="w")
+        ttk.Label(side, text=f"Find an ability ({'⌘F' if mac else 'Ctrl+F'})").pack(anchor="w")
         self.find = tk.StringVar()
         self.find_box = ttk.Entry(side, textvariable=self.find)
         self.find_box.pack(fill="x", pady=(6, 12))
         self.find_box.bind("<Escape>", lambda e: self.find.set(""))
         self.find_box.bind("<Control-a>", self.select_all)
         self.find.trace_add("write", lambda *a: self.show_page())
-        root.bind("<Control-f>", self.focus_find)
+        root.bind("<Command-f>" if mac else "<Control-f>", self.focus_find)
         self.pages = ttk.Treeview(side, columns=("rate",), selectmode="browse")
         self.pages.heading("#0", text="Compare with", anchor="w")
-        self.pages.column("#0", width=170, stretch=True)
-        self.pages.column("rate", width=80, anchor="e", stretch=False)
+        self.pages.column("#0", width=round(170 * scale), stretch=True)
+        self.pages.column("rate", width=round(80 * scale), anchor="e", stretch=False)
         self.pages.pack(fill="both", expand=True)
         self.pages.bind("<<TreeviewSelect>>", lambda e: self.show_page())
-        self.sheet = Sheet(body, family)
+        self.sheet = Sheet(body, family, scale)
         self.sheet.pack(side="left", fill="both", expand=True)
         self.sheet.show(self.draw_empty)
+        self.bind_zoom("Command" if mac else "Control")
+        self.set_zoom(self.saved_zoom(), save=False)
 
         self.url.trace_add("write", lambda *a: self.refresh())
         self.say("")
@@ -406,6 +477,37 @@ class App:
         sheet.paragraph("1.  Paste a Warcraft Logs report link and press Enter.\n"
                         "2.  Type to find the fight and the player.\n"
                         "3.  Press Enter on Compare to see how they differ from the top players of their spec.", TEXT)
+
+    def bind_zoom(self, modifier):
+        for keys, action in ((("plus", "equal", "KP_Add"), lambda e: self.zoom_by(1)),
+                             (("minus", "KP_Subtract"), lambda e: self.zoom_by(-1)),
+                             (("Key-0", "KP_0"), lambda e: self.set_zoom(1))):
+            for key in keys:
+                self.root.bind(f"<{modifier}-{key}>", action)
+        canvas = self.sheet.canvas
+        canvas.bind(f"<{modifier}-MouseWheel>", lambda e: self.zoom_by(1 if e.delta > 0 else -1))
+        canvas.bind(f"<{modifier}-Button-4>", lambda e: self.zoom_by(1))
+        canvas.bind(f"<{modifier}-Button-5>", lambda e: self.zoom_by(-1))
+
+    def saved_zoom(self):
+        try:
+            level = float(ZOOM_FILE.read_text("utf-8"))
+        except (OSError, ValueError):
+            return 1
+        return level if level in ZOOMS else 1
+
+    def zoom_by(self, steps):
+        at = ZOOMS.index(self.zoom) + steps
+        self.set_zoom(ZOOMS[max(0, min(at, len(ZOOMS) - 1))])
+
+    def set_zoom(self, level, save=True):
+        self.zoom = level
+        self.zoom_button.configure(text=f"{level:.0%}")
+        self.sheet.zoom(level)
+        if save:
+            with contextlib.suppress(OSError):  # only a preference, so carry on without it
+                ZOOM_FILE.parent.mkdir(parents=True, exist_ok=True)
+                ZOOM_FILE.write_text(str(level), "utf-8")
 
     def focus_find(self, event):
         self.find_box.focus()
@@ -434,6 +536,20 @@ class App:
         self.refresh()
         self.move_on()
         self.say("Press Enter to compare.")
+
+    def ask_key(self, then=None):
+        if self.key_dialog and self.key_dialog.winfo_exists():
+            self.key_dialog.lift()
+            return
+
+        def done(key):
+            c.save_key(key)
+            self.api = c.Api(key)
+            self.say("API key saved.")
+            if then:
+                then()
+
+        self.key_dialog = KeyDialog(self.root, done)
 
     def select_all(self, event):
         event.widget.select_range(0, "end")
@@ -518,6 +634,9 @@ class App:
     def load(self):
         url = self.url.get().strip()
         if self.busy or not url:
+            return
+        if not self.api and not c.load_key():
+            self.ask_key(self.load)
             return
         self.say("Loading report...")
 
@@ -616,7 +735,27 @@ class App:
         self.say("Copied this page as text.")
 
 
+def check():
+    """Used by the build to prove that a packaged app starts: draw the window and load the certificates."""
+    root = tk.Tk()
+    App(root)
+    root.update()
+    root.destroy()
+    return 0 if c.secure_context().cert_store_stats()["x509_ca"] else 1
+
+
 def main():
+    if sys.platform == "win32":
+        # Draw sharply on scaled displays instead of letting Windows stretch the window.
+        import ctypes
+        with contextlib.suppress(AttributeError, OSError):
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    if "--check" in sys.argv:
+        try:
+            code = check()
+        except Exception:
+            code = 1  # a windowed app would otherwise stop on an error box nobody can close
+        sys.exit(code)
     root = tk.Tk()
     App(root)
     root.mainloop()

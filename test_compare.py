@@ -1,6 +1,11 @@
 import contextlib
 import io
+import os
+import stat
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
 import compare as c
 
@@ -33,6 +38,27 @@ class ParseUrl(unittest.TestCase):
                     "https://evilwarcraftlogs.com/reports/1M9D4mbcGXKTYFZB"):
             with self.assertRaises(c.UserError):
                 c.parse_url(bad)
+
+
+class Key(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.file = Path(folder.name) / "new" / "api-key.txt"
+        for patch in (mock.patch.object(c, "KEY_FILE", self.file), mock.patch.dict(os.environ, {"WCL_API_KEY": "env"})):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_saved_key_wins_over_environment(self):
+        self.assertEqual(c.load_key(), "env")
+        c.save_key("first")
+        c.save_key("second")
+        self.assertEqual(c.load_key(), "second")
+
+    @unittest.skipIf(os.name == "nt", "Windows protects the user's folder instead")
+    def test_saved_key_is_private(self):
+        c.save_key("secret")
+        self.assertEqual(stat.S_IMODE(self.file.stat().st_mode), 0o600)
 
 
 class PickFight(unittest.TestCase):
