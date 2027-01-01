@@ -1,3 +1,4 @@
+import sys
 import tempfile
 import time
 import tkinter as tk
@@ -119,6 +120,11 @@ class Gui(unittest.TestCase):
         return [canvas.itemcget(i, "text") for i in canvas.find_all() if canvas.type(i) == "text"]
 
     def test_compare_lists_a_page_per_player(self):
+        if sys.platform == "darwin":
+            # Show the window as in real use: on the Mac build machines the list's selection event never
+            # reached a hidden one.
+            self.root.deiconify()
+            self.root.update()
         self.load()
         self.compare(self.result())
         self.compare(self.result())  # a second run replaces the first one's pages
