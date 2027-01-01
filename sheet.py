@@ -10,6 +10,7 @@ WINDOW, SURFACE, STRIPE, LINE = "#1a1e27", "#232833", "#282e3a", "#3b4252"
 TEXT, MUTED = "#e8eaf0", "#a3abbd"
 BEHIND, AHEAD = "#e66767", "#3987e5"  # bars and marks; checked for colour-blind readers on SURFACE
 BEHIND_TEXT, AHEAD_TEXT = "#f08c8c", "#7db4f5"  # the same hues, light enough for small text
+# Sizes here are in pixels at normal display scaling. Everything is enlarged together on scaled displays.
 FAMILIES = ("Ubuntu", "Segoe UI", "Helvetica Neue", "Noto Sans", "DejaVu Sans")
 MARGIN, ROW = 24, 26
 
@@ -17,6 +18,13 @@ MARGIN, ROW = 24, 26
 def pick_family(root):
     installed = set(font.families(root))
     return next((f for f in FAMILIES if f in installed), "TkDefaultFont")
+
+
+def display_scale(root):
+    """1 for a normal display, 1.5 for one set to 150%, and so on. macOS does this itself."""
+    if root.tk.call("tk", "windowingsystem") == "aqua":
+        return 1
+    return max(1, round(root.winfo_fpixels("1i") / 96, 2))
 
 
 @dataclass
@@ -34,19 +42,23 @@ class Cell:
 
 
 class Sheet(ttk.Frame):
-    def __init__(self, parent, family):
+    def __init__(self, parent, family, scale=1):
         super().__init__(parent)
+        self.display = self.scale = scale  # scale is the display's scaling times the zoom
         self.canvas = tk.Canvas(self, bg=SURFACE, highlightthickness=0, takefocus=True)
-        bar = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
-        self.canvas.configure(yscrollcommand=bar.set)
-        bar.pack(side="right", fill="y")
-        self.canvas.pack(side="left", fill="both", expand=True)
+        down = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
+        self.across = ttk.Scrollbar(self, orient="horizontal", command=self.canvas.xview)
+        self.canvas.configure(yscrollcommand=down.set, xscrollcommand=self.across.set)
+        self.rowconfigure(0, weight=1)
+        self.columnconfigure(0, weight=1)
+        self.canvas.grid(row=0, column=0, sticky="nsew")
+        down.grid(row=0, column=1, sticky="ns")
         self.fonts = {
-            "title": font.Font(self, family=family, size=18, weight="bold"),
-            "heading": font.Font(self, family=family, size=13, weight="bold"),
-            "strong": font.Font(self, family=family, size=10, weight="bold"),
-            "body": font.Font(self, family=family, size=10),
-            "small": font.Font(self, family=family, size=9),
+            "title": font.Font(self, family=family, weight="bold"),
+            "heading": font.Font(self, family=family, weight="bold"),
+            "strong": font.Font(self, family=family, weight="bold"),
+            "body": font.Font(self, family=family),
+            "small": font.Font(self, family=family),
         }
         self.content = lambda sheet: None
         self.pending = None
@@ -61,11 +73,28 @@ class Sheet(ttk.Frame):
         self.canvas.bind("<MouseWheel>", lambda e: self.scroll(-3 if e.delta > 0 else 3, "units"))
         self.canvas.bind("<Button-4>", lambda e: self.scroll(-3, "units"))
         self.canvas.bind("<Button-5>", lambda e: self.scroll(3, "units"))
-        self.canvas.configure(yscrollincrement=ROW)
+        for key, amount in (("Left", -1), ("Right", 1), ("Shift-Button-4", -1), ("Shift-Button-5", 1)):
+            self.canvas.bind(f"<{key}>", lambda e, a=amount: self.scroll_across(a))
+        self.canvas.bind("<Shift-MouseWheel>", lambda e: self.scroll_across(-1 if e.delta > 0 else 1))
+        self.zoom(1)
 
     def scroll(self, amount, unit):
         if self.canvas.yview() != (0.0, 1.0):
             self.canvas.yview_scroll(amount, unit)
+
+    def scroll_across(self, amount):
+        if self.canvas.xview() != (0.0, 1.0):
+            self.canvas.xview_scroll(amount, "units")
+
+    def zoom(self, level):
+        """Enlarge or shrink the page, keeping roughly the same part in view."""
+        place = self.canvas.yview()[0]
+        self.scale = self.display * level
+        for name, size in (("title", 24), ("heading", 17), ("strong", 13), ("body", 13), ("small", 12)):
+            self.fonts[name].configure(size=-round(size * self.scale))
+        self.canvas.configure(yscrollincrement=round(ROW * self.scale), xscrollincrement=round(ROW * self.scale))
+        self.redraw()
+        self.canvas.yview_moveto(place)
 
     # ------------------------------------------------------- drawing
 
@@ -89,22 +118,37 @@ class Sheet(ttk.Frame):
         self.canvas.configure(cursor="")
         self.y = MARGIN
         self.content(self)
-        self.canvas.configure(scrollregion=(0, 0, self.width, max(self.y + MARGIN, self.canvas.winfo_height())))
+        # Everything above was placed as if at normal scaling; the fonts are already the right size.
+        self.canvas.scale("all", 0, 0, self.scale, self.scale)
+        self.canvas.configure(scrollregion=(0, 0, self.width * self.scale,
+                                            max((self.y + MARGIN) * self.scale, self.canvas.winfo_height())))
+        if self.width * self.scale > self.canvas.winfo_width() + 1:
+            self.across.grid(row=1, column=0, sticky="ew")
+        else:
+            self.across.grid_remove()
+            self.canvas.xview_moveto(0)
 
     @property
     def width(self):
-        return max(self.canvas.winfo_width(), 560)
+        # Zooming in scrolls sideways rather than dropping the columns that fit before.
+        window = self.canvas.winfo_width()
+        return max(window / self.scale, min(window / self.display, 860), 560)
 
     def write(self, x, y, text, color=TEXT, style="body", anchor="w"):
         return self.canvas.create_text(x, y, text=text, fill=color, font=self.fonts[style], anchor=anchor)
 
     def fit(self, text, width, style="body"):
+        width *= self.scale
         measure = self.fonts[style].measure
         if measure(text) <= width:
             return text
         while text and measure(text + "…") > width:
             text = text[:-1]
         return text.rstrip() + "…"
+
+    def size(self, item):
+        x0, y0, x1, y1 = self.canvas.bbox(item)
+        return (x1 - x0) / self.scale, (y1 - y0) / self.scale
 
     def title(self, text, color=TEXT):
         self.write(MARGIN, self.y + 12, self.fit(text, self.width - 2 * MARGIN, "title"), color, "title")
@@ -120,25 +164,25 @@ class Sheet(ttk.Frame):
 
     def paragraph(self, text, color=MUTED):
         item = self.canvas.create_text(MARGIN, self.y, text=text, fill=color, font=self.fonts["body"], anchor="nw",
-                                       width=min(self.width - 2 * MARGIN, 760))
-        self.y = self.canvas.bbox(item)[3] + 4
+                                       width=min(self.width - 2 * MARGIN, 760) * self.scale)
+        self.y += self.size(item)[1] + 4
 
     def link(self, text, action):
         item = self.canvas.create_text(MARGIN, self.y, text=text, fill=AHEAD_TEXT, anchor="nw",
                                        font=self.fonts["body"])
-        box = self.canvas.bbox(item)
-        self.canvas.create_line(box[0], box[3] - 1, box[2], box[3] - 1, fill=AHEAD_TEXT)
+        width, height = self.size(item)
+        self.canvas.create_line(MARGIN, self.y + height - 1, MARGIN + width, self.y + height - 1, fill=AHEAD_TEXT)
         self.canvas.tag_bind(item, "<Button-1>", lambda e: action())
         self.canvas.tag_bind(item, "<Enter>", lambda e: self.canvas.configure(cursor="hand2"))
         self.canvas.tag_bind(item, "<Leave>", lambda e: self.canvas.configure(cursor=""))
-        self.y = box[3] + 4
+        self.y += height + 4
 
     def tip(self, item, text):
         """Show a note next to an item while the pointer is on it."""
         def show(event):
             self.canvas.delete("tip")
             x, y = self.canvas.canvasx(event.x), self.canvas.canvasy(event.y)
-            anchor, dx = ("se", -10) if x > self.width * 0.7 else ("sw", 10)
+            anchor, dx = ("se", -10) if x > self.width * self.scale * 0.7 else ("sw", 10)
             label = self.canvas.create_text(x + dx, y - 10, text=text, fill=TEXT, font=self.fonts["small"],
                                             anchor=anchor, tags="tip", state="disabled")
             x0, y0, x1, y1 = self.canvas.bbox(label)

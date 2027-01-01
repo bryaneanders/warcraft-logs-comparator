@@ -8,6 +8,7 @@ import io
 import json
 import os
 import re
+import ssl
 import sys
 import time
 import unicodedata
@@ -20,7 +21,6 @@ from pathlib import Path
 from statistics import median
 
 API = "https://www.warcraftlogs.com/v1/"
-CACHE = Path(__file__).resolve().parent / ".cache"
 RANKINGS_TTL = 6 * 3600
 HEALERS = {("Druid", "Restoration"), ("Evoker", "Preservation"), ("Monk", "Mistweaver"), ("Paladin", "Holy"),
            ("Priest", "Discipline"), ("Priest", "Holy"), ("Shaman", "Restoration")}
@@ -44,6 +44,23 @@ NOT_THROUGHPUT = {name.strip() for name in """
     Rescue, Zephyr, Naturalize
 """.replace("\n", " ").split(",")}
 DIFFICULTIES = {1: "LFR", 3: "Normal", 4: "Heroic", 5: "Mythic"}
+
+
+def user_folder(kind):
+    """Where this system keeps an app's "config" or "cache" files for the current user."""
+    home = Path.home()
+    if sys.platform == "win32":
+        base = Path(os.environ.get("LOCALAPPDATA") or home / "AppData" / "Local")
+    elif sys.platform == "darwin":
+        base = home / "Library" / ("Caches" if kind == "cache" else "Application Support")
+    else:
+        base = Path(os.environ.get(f"XDG_{kind.upper()}_HOME") or home / f".{kind}")
+    folder = base / "top-log-comparator"
+    return folder / kind if sys.platform == "win32" else folder
+
+
+CACHE = user_folder("cache")
+KEY_FILE = user_folder("config") / "api-key.txt"
 
 
 class UserError(Exception):
@@ -92,9 +109,41 @@ def pick_fight(fights, wanted):
 
 # ------------------------------------------------------------------ API
 
+def secure_context():
+    """Certificates to trust. A packaged app can't rely on finding the system's, so it brings its own."""
+    context = ssl.create_default_context()
+    try:
+        import certifi
+    except ImportError:
+        return context
+    context.load_verify_locations(certifi.where())
+    return context
+
+
+def load_key():
+    """The key saved by the window, or one from the environment."""
+    try:
+        saved = KEY_FILE.read_text("utf-8").strip()
+    except (OSError, ValueError):
+        saved = ""
+    return saved or os.environ.get("WCL_API_KEY") or os.environ.get("WCL_CLIENT_SECRET")
+
+
+def save_key(key):
+    try:
+        KEY_FILE.parent.mkdir(parents=True, exist_ok=True)
+        KEY_FILE.unlink(missing_ok=True)
+        # Created readable by this user only.
+        with os.fdopen(os.open(KEY_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as file:
+            file.write(key)
+    except OSError as e:
+        raise UserError(f"Couldn't save the API key ({e.strerror}).") from None
+
+
 class Api:
     def __init__(self, key):
         self.key = key
+        self.context = secure_context()
         self.remaining = None  # requests left, as last reported by Warcraft Logs
 
     def get(self, path, ttl=None, **params):
@@ -109,10 +158,11 @@ class Api:
                 pass
         data = self._fetch(path, params)
         if ttl is not None:
-            CACHE.mkdir(exist_ok=True)
-            tmp = file.with_suffix(".tmp")
-            tmp.write_text(json.dumps(data), "utf-8")
-            tmp.replace(file)
+            with contextlib.suppress(OSError):  # the cache only saves requests, so carry on without it
+                CACHE.mkdir(parents=True, exist_ok=True)
+                tmp = file.with_suffix(".tmp")
+                tmp.write_text(json.dumps(data), "utf-8")
+                tmp.replace(file)
         return data
 
     def _fetch(self, path, params):
@@ -120,7 +170,7 @@ class Api:
         url = API + urllib.parse.quote(path, safe="/:") + "?" + urllib.parse.urlencode({**params, "api_key": self.key})
         request = urllib.request.Request(url, headers={"User-Agent": "top-log-comparator/1.0"})
         try:
-            with urllib.request.urlopen(request, timeout=60) as response:
+            with urllib.request.urlopen(request, timeout=60, context=self.context) as response:
                 self.remaining = response.headers.get("X-RateLimit-Remaining", self.remaining)
                 return json.load(response)
         except urllib.error.HTTPError as e:
@@ -128,7 +178,7 @@ class Api:
                 raise UserError("Warcraft Logs' request limit is used up. Finished downloads are cached, "
                                 "so try again later and it will carry on.") from None
             if e.code == 401:
-                raise UserError("Warcraft Logs rejected the API key.") from None
+                raise UserError("Warcraft Logs rejected the API key. Check that it's your v1 client key.") from None
             raise ApiError(f"Warcraft Logs returned HTTP {e.code} for {path}.") from None
         except (OSError, ValueError) as e:
             raise ApiError(f"Could not read {path} from Warcraft Logs ({type(e).__name__}).") from None
@@ -742,7 +792,7 @@ class Comparison:
 
 
 def connect():
-    key = os.environ.get("WCL_API_KEY") or os.environ.get("WCL_CLIENT_SECRET")
+    key = load_key()
     if not key:
         raise UserError("Set WCL_API_KEY to your Warcraft Logs v1 client key.")
     return Api(key)
