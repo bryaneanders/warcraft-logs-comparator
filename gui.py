@@ -14,6 +14,7 @@ from statistics import median
 from tkinter import font, ttk
 
 import compare as c
+import export
 import history
 from search import SearchBox, search
 from sheet import (AHEAD, AHEAD_TEXT, BEHIND_TEXT, LINE, MUTED, STRIPE, SURFACE, TEXT, WINDOW, Cell, Column, Sheet,
@@ -24,6 +25,7 @@ ZOOM_FILE = c.user_folder("config") / "zoom.txt"
 LAYOUT_FILE = c.user_folder("config") / "layout.json"
 # The sidebar: its side of the window, its width at normal size and the share of its height the player list gets.
 LAYOUT = {"side": "left", "width": 304, "split": 0.5}
+CAN_QUERY = sys.platform == "linux"  # opening a terminal hasn't been tried on Windows or a Mac yet
 METRICS = {"Automatic": None, "Damage (DPS)": "dps", "Healing (HPS)": "hps"}
 # The game's class colours, with the darkest ones lightened to stay readable on a dark background.
 CLASS_COLORS = {
@@ -518,6 +520,9 @@ class App:
         self.key_button.pack(side="right", padx=(12, 0))
         self.copy_button = ttk.Button(footer, text="Copy as text", command=self.copy)
         self.copy_button.pack(side="right", padx=(12, 0))
+        self.query_button = ttk.Button(footer, text="Query in DuckDB", command=self.query)
+        if CAN_QUERY:
+            self.query_button.pack(side="right", padx=(12, 0))
         zoom = ttk.Frame(footer)
         zoom.pack(side="right", padx=(12, 0))
         ttk.Button(zoom, text="−", width=2, command=lambda: self.zoom_by(-1)).pack(side="left")
@@ -799,6 +804,7 @@ class App:
             box.set_enabled(loaded and not self.busy)
         ready = loaded and not self.busy and self.player_box.current() >= 0
         self.compare_button.state(["!disabled" if ready else "disabled"])
+        self.query_button.state(["!disabled" if loaded and not self.busy else "disabled"])
         for box in self.time_boxes:
             box.state(["!disabled" if self.whole and self.whole.can_cut and not self.busy else "disabled"])
         can_pick = self.result and self.result.timing and not self.busy
@@ -910,6 +916,23 @@ class App:
         self.say(f"Loading {player['name']}...")
         self.start(lambda: c.build_comparison(api, link, fight, player, int(top), metric, timing=timing,
                                               log=lambda text: self.results.put(("progress", text))), self.finished)
+
+    def query(self):
+        """Open a terminal with DuckDB on the chosen fight's events, downloading them the first time."""
+        api, link, report, fight = self.api, self.link, self.report, self.fights[self.fight_box.current()]
+        folder = export.FOLDER / link.code.replace(":", "_")
+        self.say("Opening DuckDB...")
+
+        def work():
+            program = export.find_duckdb()
+            export.mark_opened(folder, fight)
+            export.tidy(export.FOLDER)
+            if not export.is_saved(folder, fight):
+                export.export(api, link, program, folder, str(fight["id"]), report=report, say=lambda text: None,
+                              log=lambda text: self.results.put(("progress", text)))
+            export.open_duckdb(program, folder, fight)
+
+        self.start(work, lambda done: self.say(f"DuckDB is open with fight {fight['id']}."))
 
     # --------------------------------------------------------- report
 
