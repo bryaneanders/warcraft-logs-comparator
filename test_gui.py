@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 import compare as c
+import export
 import history
 import gui
 from search import search
@@ -492,6 +493,33 @@ class Gui(unittest.TestCase):
             self.wait()
         self.assertIn("KeyError", self.status())
         self.assertFalse(self.app.compare_button.instate(["disabled"]))
+
+    def query(self, saved, **export_result):
+        self.load()
+        with mock.patch.object(export, "find_duckdb", return_value="duckdb"), \
+                mock.patch.object(export, "is_saved", return_value=saved), \
+                mock.patch.object(export, "export", **export_result) as download, \
+                mock.patch.object(export, "open_duckdb") as opened:
+            self.app.query_button.invoke()
+            self.wait()
+        return download, opened
+
+    def test_query_downloads_the_fight_then_opens_duckdb(self):
+        self.assertTrue(self.app.query_button.instate(["disabled"]))
+        download, opened = self.query(saved=False)
+        self.assertEqual(download.call_args.args[4], "2")
+        self.assertEqual(opened.call_args.args[2]["id"], 2)
+        self.assertIn("open with fight 2", self.status())
+
+    def test_query_reuses_a_saved_fight(self):
+        download, opened = self.query(saved=True)
+        download.assert_not_called()
+        opened.assert_called_once()
+
+    def test_query_shows_problems(self):
+        _, opened = self.query(saved=False, side_effect=c.UserError("limit used up"))
+        opened.assert_not_called()
+        self.assertEqual(self.status(), "limit used up")
 
 
 class Search(unittest.TestCase):

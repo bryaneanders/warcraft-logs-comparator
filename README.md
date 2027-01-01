@@ -48,6 +48,8 @@ forgives missing letters.
   Everyone is compared over the same times, counted from their own pull, so phases can start at different moments. Top
   players whose fight ended before half of that part was over are left out
 - **Copy as text** copies the open page
+- **Query in DuckDB** opens a terminal where you can [query the chosen fight with SQL](#querying-a-fight-with-sql). It
+  downloads the fight's events the first time, which takes about 5 requests per minute of fighting
 
 ## Running from source
 
@@ -59,6 +61,36 @@ Needs Python 3.13 or newer and no packages. Linux may need Tkinter: `sudo apt in
 
 The command line uses the key saved by the window, or `WCL_API_KEY`. Run `python3 compare.py --help` for its options,
 such as `--start`, `--end`, `--top`, `--each`, `--timing` and `--cooldowns`.
+
+## Querying a fight with SQL
+
+**Query in DuckDB** in the window, or `export.py` on the command line, saves every event of a fight (damage, healing,
+casts, buffs, deaths and more, for everyone in the raid and their enemies) as Parquet files. Both need the
+[DuckDB command line program](https://duckdb.org/install). Add `--open` to have `export.py` open the terminal too.
+
+    python3 export.py CODE --fight 14
+    duckdb CODE/report.duckdb
+
+For example, every hit of more than 10,000 that a player took from one ability:
+
+    SELECT time, player, source, amount, absorbed
+    FROM damage_taken
+    WHERE ability = 'Soulcoil Well' AND amount > 10000
+    ORDER BY time;
+
+| View | One row for each |
+| --- | --- |
+| `damage_taken` | hit on a player. `amount` is the health lost, and `total` adds what shields absorbed and overkill. Add `AND NOT source_friendly` to leave out damage from your own side, such as Spirit Link |
+| `events` | event of any `type`. `time` is in seconds from the pull. On an `absorbed` event, `ability` is the shield, and `attacker` and `extra_ability` are the attack; on a `death` those two are the killing blow. `extra` holds the remaining fields as JSON, such as `extra->>'hitPoints'` |
+| `fights` | boss fight in the report. Join it with `USING (fight)` |
+| `actors` | player, pet, NPC and boss |
+
+`--all` saves every boss fight. That's about 5 requests per minute of fighting, so a long report can use up the hourly
+limit. Fights already saved are skipped, so run it again later to carry on. To download a fight again, delete its file
+in `events`. If you move the folder, run the export again to update `report.duckdb`.
+
+The window keeps its exports with its other settings, and opens them read-only so that you can have several open. Use
+`CREATE TEMP TABLE` for results you want to reuse while it's open.
 
 ## Reading the report
 
