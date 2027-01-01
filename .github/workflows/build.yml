@@ -24,11 +24,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Mostly the oldest supported machines, so the apps also run on older systems. The exception is Apple
-          # silicon, where jobs for macos-15 kept waiting for a free machine.
+          # The oldest supported machines, so the apps also run on older systems. The Mac app is for both kinds of
+          # Mac, but is built on Intel because Apple silicon machines are often not available for a long time.
           - { name: Windows, runner: windows-2022, file: WarcraftLogComparator-Windows.exe }
-          - { name: macOS Apple silicon, runner: macos-26, file: WarcraftLogComparator-macOS-AppleSilicon.zip }
-          - { name: macOS Intel, runner: macos-15-intel, file: WarcraftLogComparator-macOS-Intel.zip }
+          - { name: macOS, runner: macos-15-intel, file: WarcraftLogComparator-macOS.zip }
           - { name: Linux, runner: ubuntu-24.04, file: WarcraftLogComparator-Linux-x64.tar.gz }
     defaults:
       run:
@@ -58,11 +57,18 @@ jobs:
         run: |
           options=(--noconfirm --clean --windowed --name WarcraftLogComparator --hidden-import certifi)
           if [ "$RUNNER_OS" = macOS ]; then
+            options+=(--target-architecture universal2)
             options+=(--osx-bundle-identifier io.github.bryaneanders.warcraftlogcomparator)
           else
             options+=(--onefile)
           fi
           python -m PyInstaller "${options[@]}" gui.py
+
+      - name: Check that the Mac app is for both kinds of Mac
+        if: runner.os == 'macOS'
+        run: |
+          lipo dist/WarcraftLogComparator.app/Contents/MacOS/WarcraftLogComparator -verify_arch x86_64 arm64
+          codesign --verify --deep --strict dist/WarcraftLogComparator.app
 
       - name: Check that the app starts
         timeout-minutes: 3
@@ -89,6 +95,31 @@ jobs:
           name: ${{ matrix.file }}
           path: out/${{ matrix.file }}
           if-no-files-found: error
+
+  # Releases don't wait for this, so make sure it passed on main before pushing a tag.
+  apple-silicon:
+    name: Check on Apple silicon
+    if: "!startsWith(github.ref, 'refs/tags/')"
+    needs: build
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Test
+        timeout-minutes: 5
+        run: python -m unittest -v
+      - uses: actions/download-artifact@v8
+        with:
+          name: WarcraftLogComparator-macOS.zip
+          path: app
+      - name: Check that the built app starts
+        timeout-minutes: 3
+        run: |
+          ditto -x -k app/WarcraftLogComparator-macOS.zip app
+          arch -arm64 app/WarcraftLogComparator.app/Contents/MacOS/WarcraftLogComparator --check
 
   release:
     name: Publish release
