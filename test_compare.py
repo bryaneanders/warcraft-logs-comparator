@@ -4,6 +4,7 @@ import os
 import stat
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest import mock
 
@@ -33,11 +34,34 @@ class ParseUrl(unittest.TestCase):
     def test_other_views_leave_metric_open(self):
         self.assertIsNone(c.parse_url("https://www.warcraftlogs.com/reports/1M9D4mbcGXKTYFZB?fight=1&type=casts").metric)
 
+    def test_id_alone(self):
+        for text in ("1M9D4mbcGXKTYFZB", " 1M9D4mbcGXKTYFZB\n", "a:1M9D4mbcGXKTYFZB"):
+            link = c.parse_url(text)
+            self.assertEqual((link.code, link.fight, link.source, link.metric), (text.strip(), None, None, None))
+
+    def test_id_with_the_end_of_a_link(self):
+        link = c.parse_url("1M9D4mbcGXKTYFZB?fight=14&type=healing&source=3")
+        self.assertEqual((link.code, link.fight, link.source, link.metric), ("1M9D4mbcGXKTYFZB", "14", 3, "hps"))
+
+    def test_rejects_things_that_are_not_an_id(self):
+        for bad in ("", "1M9D4mbcGXKTYFZ", "1M9D4mbcGXKTYFZBx", "1M9D4mbc-XKTYFZB", "1M9D4mbcGXKTYFZB.example.com"):
+            with self.assertRaises(c.UserError):
+                c.parse_url(bad)
+
     def test_rejects_other_sites_and_pages(self):
         for bad in ("https://example.com/reports/1M9D4mbcGXKTYFZB", "https://www.warcraftlogs.com/zone/rankings/1",
                     "https://evilwarcraftlogs.com/reports/1M9D4mbcGXKTYFZB"):
             with self.assertRaises(c.UserError):
                 c.parse_url(bad)
+
+
+class UnknownReport(unittest.TestCase):
+    def test_says_what_to_check(self):
+        error = urllib.error.HTTPError("https://x/?api_key=secret", 400, "Bad Request", {}, None)
+        with mock.patch("urllib.request.urlopen", side_effect=error), self.assertRaises(c.UserError) as caught:
+            c.load_report(c.Api("secret"), c.parse_url("AAAAAAAAAAAAAAAA"))
+        self.assertIn("can't find that report", str(caught.exception))
+        self.assertNotIn("secret", str(caught.exception))
 
 
 class Key(unittest.TestCase):

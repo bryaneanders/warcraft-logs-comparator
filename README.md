@@ -27,7 +27,7 @@ the **v1 client key**. It's saved on your computer only. Use the **API key** but
 
 ## Using the window
 
-Paste a report link, load it, pick the fight and player, then compare. Enter does each step for you: paste, Enter, type
+Paste a report link or just its ID (the 16 characters after `/reports/`), load it, pick the fight and player, then compare. Enter does each step for you: paste, Enter, type
 part of the player's name, Enter, Enter. The list on the left switches between all top players together and each one
 alone. Point at a bar or a timeline dot for details.
 
@@ -37,8 +37,8 @@ forgives missing letters.
 - **Enter** presses the focused button, picks the highlighted match, or compares
 - **Up/Down** move through a list; **Esc** closes it or clears the search
 - **Ctrl+F** (**⌘F** on a Mac) finds abilities in the open report
-- **Ctrl +**, **Ctrl -** and **Ctrl 0** (**⌘** on a Mac), or Ctrl and the mouse wheel, zoom the report. The size is
-  remembered
+- **Ctrl +**, **Ctrl -** and **Ctrl 0** (**⌘** on a Mac), or Ctrl and the mouse wheel, zoom the
+  window. Past the point where the buttons fill its width, only the report keeps growing. The size is remembered
 - **Cooldowns** lets you tick which abilities to compare, without using more requests. Enter ticks the highlighted
   ability, and compares when nothing is highlighted
 - **Copy as text** copies the open page
@@ -49,6 +49,7 @@ Needs Python 3.13 or newer and no packages. Linux may need Tkinter: `sudo apt in
 
     python3 gui.py
     python3 compare.py "https://www.warcraftlogs.com/reports/CODE?fight=14" --player Name
+    python3 compare.py CODE --fight 14 --player Name
 
 The command line uses the key saved by the window, or `WCL_API_KEY`. Run `python3 compare.py --help` for its options,
 such as `--top`, `--each`, `--timing` and `--cooldowns`.

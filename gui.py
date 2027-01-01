@@ -7,6 +7,7 @@ import sys
 import threading
 import tkinter as tk
 import webbrowser
+from functools import partial
 from statistics import median
 from tkinter import font, ttk
 
@@ -40,9 +41,63 @@ def signed(value, text):
     return Cell(text, BEHIND_TEXT if value < 0 else AHEAD_TEXT if value > 0 else TEXT)
 
 
-def apply_theme(root, family, scale):
+def resize(root, scale):
+    """Set the size of everything around the report: text, buttons, spacing and column widths."""
+    def px(size):
+        return max(1, round(size * scale))
+
     for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont"):
-        font.nametofont(name).configure(family=family, size=-round(13 * scale))
+        font.nametofont(name, root).configure(size=-px(13))
+    style = ttk.Style(root)
+    for box in ("TEntry", "TCombobox", "TSpinbox"):
+        style.configure(box, padding=px(6))
+    style.configure("TCombobox", arrowsize=px(14))
+    style.configure("TSpinbox", arrowsize=px(10))
+    style.configure("TButton", padding=(px(14), px(7)))
+    style.configure("TCheckbutton", indicatorsize=px(10), indicatormargin=px(6))
+    for bar in ("Vertical.TScrollbar", "Horizontal.TScrollbar"):
+        style.configure(bar, arrowsize=px(14))
+    style.configure("Treeview", rowheight=px(28))
+    style.configure("Treeview.Heading", padding=px(6))
+    resize_spacing(root, scale)
+
+
+def resize_spacing(widget, scale):
+    """Scale the spacing, wrapping and column widths of a widget and all inside it, open dialogs included."""
+    if not hasattr(widget, "normal_sizes"):  # the sizes it was made with, before any scaling
+        widget.normal_sizes = list(sizes(widget))
+    for change, name, amounts in widget.normal_sizes:
+        change(**{name: tuple(round(a * scale) for a in amounts)})
+    if isinstance(widget, ttk.Entry):  # also dropdowns and number boxes, which don't notice a font changing size
+        widget.configure(font=str(widget.cget("font")))
+    for child in list(widget.children.values()):
+        resize_spacing(child, scale)
+
+
+def sizes(widget):
+    """Each size set on a widget, as the method that changes it, the option and its values in pixels."""
+    def numbers(value):
+        # Tk answers with a number, text or a tuple, depending on the option.
+        return [int(str(n)) for n in (value if isinstance(value, tuple) else str(value).split())]
+
+    manager = widget.winfo_manager()
+    if manager in ("pack", "grid"):
+        info = widget.pack_info() if manager == "pack" else widget.grid_info()
+        for name in ("padx", "pady"):
+            if any(numbers(info[name])):
+                yield (widget.pack_configure if manager == "pack" else widget.grid_configure), name, numbers(info[name])
+    options = widget.keys()
+    for name in ("padding", "wraplength") + (("padx", "pady") if isinstance(widget, tk.Toplevel) else ()):
+        if name in options and any(numbers(widget.cget(name))):
+            yield widget.configure, name, numbers(widget.cget(name))
+    if isinstance(widget, ttk.Treeview):
+        for column in ("#0", *widget.cget("columns")):
+            yield partial(widget.column, column), "width", [widget.column(column, "width")]
+
+
+def apply_theme(root, family):
+    for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont"):
+        font.nametofont(name, root).configure(family=family)
     root.configure(bg=WINDOW)
     root.option_add("*TCombobox*Listbox.background", SURFACE)
     root.option_add("*TCombobox*Listbox.foreground", TEXT)
@@ -55,12 +110,12 @@ def apply_theme(root, family, scale):
                     selectbackground=AHEAD, selectforeground="#ffffff", focuscolor=AHEAD_TEXT)
     style.configure("Muted.TLabel", foreground=MUTED)
     for box in ("TEntry", "TCombobox", "TSpinbox"):
-        style.configure(box, padding=6, lightcolor=SURFACE, darkcolor=SURFACE)
+        style.configure(box, lightcolor=SURFACE, darkcolor=SURFACE)
         style.map(box, bordercolor=[("focus", AHEAD_TEXT)], foreground=[("disabled", MUTED)],
                   fieldbackground=[("disabled", WINDOW), ("readonly", SURFACE)],
                   background=[("disabled", WINDOW), ("readonly", SURFACE)],
                   lightcolor=[("focus", AHEAD_TEXT)], darkcolor=[("focus", AHEAD_TEXT)])
-    style.configure("TButton", background=STRIPE, padding=(14, 7), relief="raised", bordercolor=WINDOW,
+    style.configure("TButton", background=STRIPE, relief="raised", bordercolor=WINDOW,
                     lightcolor=STRIPE, darkcolor=STRIPE, focuscolor=STRIPE)
     # Buttons normally react to Space only. The focused one gets a bright edge, so it's clear what Enter will press.
     for key in ("<Return>", "<KP_Enter>"):
@@ -73,7 +128,7 @@ def apply_theme(root, family, scale):
                     darkcolor="#2a6fc4", focuscolor="#2a6fc4")
     style.map("Main.TButton", background=[("disabled", WINDOW), ("active", AHEAD)],
               foreground=[("disabled", "#6d7588")])
-    style.configure("TCheckbutton", indicatorbackground=SURFACE, indicatorforeground="#ffffff", indicatormargin=6)
+    style.configure("TCheckbutton", indicatorbackground=SURFACE, indicatorforeground="#ffffff")
     style.map("TCheckbutton", background=[("active", WINDOW)],
               indicatorbackground=[("selected", "#2a6fc4"), ("!selected", SURFACE)])
     for bar in ("Vertical.TScrollbar", "Horizontal.TScrollbar"):
@@ -82,10 +137,10 @@ def apply_theme(root, family, scale):
         style.map(bar, background=[("disabled", SURFACE), ("active", MUTED)],
                   lightcolor=[("disabled", SURFACE)], darkcolor=[("disabled", SURFACE)],
                   arrowcolor=[("disabled", SURFACE)])
-    style.configure("Treeview", background=SURFACE, fieldbackground=SURFACE, foreground=TEXT, rowheight=round(28 * scale),
+    style.configure("Treeview", background=SURFACE, fieldbackground=SURFACE, foreground=TEXT,
                     borderwidth=0)
     style.map("Treeview", background=[("selected", "#2a4a75")], foreground=[("selected", "#ffffff")])
-    style.configure("Treeview.Heading", background=WINDOW, foreground=MUTED, relief="flat", padding=(6, 6))
+    style.configure("Treeview.Heading", background=WINDOW, foreground=MUTED, relief="flat")
     style.map("Treeview.Heading", background=[("active", WINDOW)])
 
 
@@ -205,13 +260,13 @@ class KeyDialog(tk.Toplevel):
 
     PAGE = "https://www.warcraftlogs.com/profile"
 
-    def __init__(self, parent, done):
+    def __init__(self, parent, done, scale):
         super().__init__(parent, bg=WINDOW, padx=20, pady=20)
         self.done = done
         self.title("Warcraft Logs API key")
         self.resizable(False, False)
         self.transient(parent)
-        wrap = round(440 * display_scale(self))
+        wrap = 440
         ttk.Label(self, wraplength=wrap, text=(
             "This app reads logs with your own free Warcraft Logs key.\n\n"
             "1.  Open your Warcraft Logs profile settings and sign in.\n"
@@ -233,6 +288,7 @@ class KeyDialog(tk.Toplevel):
         box.bind("<Return>", lambda e: self.save())
         box.bind("<KP_Enter>", lambda e: self.save())
         self.bind("<Escape>", lambda e: self.destroy())
+        resize_spacing(self, scale)
         box.focus()
 
     def save(self):
@@ -253,11 +309,10 @@ class KeyDialog(tk.Toplevel):
 class CooldownPicker(tk.Toplevel):
     """Pick the abilities to compare. Calls done with a list of names, or None for the automatic choice."""
 
-    def __init__(self, parent, result, done):
+    def __init__(self, parent, result, done, scale=1):
         super().__init__(parent, bg=WINDOW, padx=16, pady=16)
         self.done = done
         self.title("Cooldowns to compare")
-        scale = display_scale(self)
         self.geometry(f"{round(520 * scale)}x{round(560 * scale)}")
         self.minsize(round(420 * scale), round(360 * scale))
         self.transient(parent)
@@ -270,7 +325,7 @@ class CooldownPicker(tk.Toplevel):
         self.search = tk.StringVar()
         ttk.Label(self, text="Find an ability").pack(anchor="w")
         ttk.Label(self, text="Enter ticks the highlighted ability. With nothing highlighted, it compares your choice.",
-                  style="Muted.TLabel", wraplength=round(480 * scale)).pack(side="bottom", anchor="w", pady=(10, 0))
+                  style="Muted.TLabel", wraplength=480).pack(side="bottom", anchor="w", pady=(10, 0))
         box = ttk.Entry(self, textvariable=self.search)
         box.pack(fill="x", pady=(4, 10))
         self.box = box
@@ -287,7 +342,7 @@ class CooldownPicker(tk.Toplevel):
         for column, text, width, anchor in (("name", "Ability", 280, "w"), ("you", "Your uses", 90, "e"),
                                             ("top", "Top uses", 90, "e")):
             self.list.heading(column, text=text, anchor=anchor)
-            self.list.column(column, width=round(width * scale), anchor=anchor, stretch=column == "name")
+            self.list.column(column, width=width, anchor=anchor, stretch=column == "name")
         bar = ttk.Scrollbar(frame, orient="vertical", command=self.list.yview)
         self.list.configure(yscrollcommand=bar.set)
         bar.pack(side="right", fill="y")
@@ -303,6 +358,7 @@ class CooldownPicker(tk.Toplevel):
         self.search.trace_add("write", lambda *a: self.fill())
         self.bind("<Escape>", lambda e: self.destroy())
         self.fill()
+        resize_spacing(self, scale)
         box.focus()
 
     def fill(self):
@@ -373,19 +429,22 @@ class App:
 
         root.title("Top log comparator")
         scale = display_scale(root)
-        root.geometry(f"{min(round(1280 * scale), root.winfo_screenwidth() - 40)}x"
+        self.start_width = min(round(1280 * scale), root.winfo_screenwidth() - 40)
+        root.geometry(f"{self.start_width}x"
                       f"{min(round(860 * scale), root.winfo_screenheight() - 100)}")
         root.minsize(round(900 * scale), round(520 * scale))
         family = pick_family(root)
-        apply_theme(root, family, scale)
+        apply_theme(root, family)
+        self.display, self.controls, self.zoom, self.refit = scale, 0, 1, None
 
         form = ttk.Frame(root, padding=(16, 16, 16, 12))
         form.pack(fill="x")
+        self.form = form
         form.columnconfigure(1, weight=3)
         form.columnconfigure(3, weight=2)
 
         self.url = tk.StringVar()
-        ttk.Label(form, text="Report link").grid(row=0, column=0, sticky="w", padx=(0, 10))
+        ttk.Label(form, text="Report").grid(row=0, column=0, sticky="w", padx=(0, 10))
         self.url_box = ttk.Entry(form, textvariable=self.url)
         self.url_box.grid(row=0, column=1, columnspan=3, sticky="ew")
         self.url_box.bind("<Return>", lambda e: self.load())
@@ -455,8 +514,8 @@ class App:
         root.bind("<Command-f>" if mac else "<Control-f>", self.focus_find)
         self.pages = ttk.Treeview(side, columns=("rate",), selectmode="browse")
         self.pages.heading("#0", text="Compare with", anchor="w")
-        self.pages.column("#0", width=round(170 * scale), stretch=True)
-        self.pages.column("rate", width=round(80 * scale), anchor="e", stretch=False)
+        self.pages.column("#0", width=170, stretch=True)
+        self.pages.column("rate", width=80, anchor="e", stretch=False)
         self.pages.pack(fill="both", expand=True)
         self.pages.bind("<<TreeviewSelect>>", lambda e: self.show_page())
         self.sheet = Sheet(body, family, scale)
@@ -464,6 +523,7 @@ class App:
         self.sheet.show(self.draw_empty)
         self.bind_zoom("Command" if mac else "Control")
         self.set_zoom(self.saved_zoom(), save=False)
+        root.bind("<Configure>", self.window_resized)
 
         self.url.trace_add("write", lambda *a: self.refresh())
         self.say("")
@@ -474,7 +534,7 @@ class App:
 
     def draw_empty(self, sheet):
         sheet.title("Compare a log")
-        sheet.paragraph("1.  Paste a Warcraft Logs report link and press Enter.\n"
+        sheet.paragraph("1.  Paste a Warcraft Logs report link, or just its ID, and press Enter.\n"
                         "2.  Type to find the fight and the player.\n"
                         "3.  Press Enter on Compare to see how they differ from the top players of their spec.", TEXT)
 
@@ -499,15 +559,49 @@ class App:
     def zoom_by(self, steps):
         at = ZOOMS.index(self.zoom) + steps
         self.set_zoom(ZOOMS[max(0, min(at, len(ZOOMS) - 1))])
+        return "break"
 
     def set_zoom(self, level, save=True):
         self.zoom = level
         self.zoom_button.configure(text=f"{level:.0%}")
+        self.fit_controls()
         self.sheet.zoom(level)
         if save:
             with contextlib.suppress(OSError):  # only a preference, so carry on without it
                 ZOOM_FILE.parent.mkdir(parents=True, exist_ok=True)
                 ZOOM_FILE.write_text(str(level), "utf-8")
+
+    def window_resized(self, event):
+        if event.widget is self.root:
+            if self.refit:
+                self.root.after_cancel(self.refit)
+            self.refit = self.root.after(80, self.fit_controls)
+
+    def fit_controls(self):
+        """Zoom everything around the report too, but no further than fits across the window."""
+        if self.refit:
+            self.root.after_cancel(self.refit)
+            self.refit = None
+        wanted = self.display * self.zoom
+        if not self.controls:
+            self.set_controls(self.display)
+        self.root.update_idletasks()
+        window = self.root.winfo_width() if self.root.winfo_width() > 1 else self.start_width
+        least = min(wanted, self.display)  # never smaller than normal just to fit
+        size = min(wanted, max(self.controls * window / self.form.winfo_reqwidth(), least))
+        if size != self.controls:
+            self.set_controls(size)
+        # Text grows in whole pixels, so the estimate can come out slightly too wide.
+        while self.form.winfo_reqwidth() > window and self.controls > least:
+            self.set_controls(max(self.controls * 0.97, least))
+
+    def set_controls(self, scale):
+        self.controls = scale
+        resize(self.root, scale)
+        self.root.update_idletasks()
+        for box in (self.fight_box, self.player_box):
+            if box.is_open:
+                box.open(box.last_text)  # put the open list back under its box
 
     def focus_find(self, event):
         self.find_box.focus()
@@ -549,7 +643,7 @@ class App:
             if then:
                 then()
 
-        self.key_dialog = KeyDialog(self.root, done)
+        self.key_dialog = KeyDialog(self.root, done, self.controls)
 
     def select_all(self, event):
         event.widget.select_range(0, "end")
@@ -720,7 +814,7 @@ class App:
         if self.picker and self.picker.winfo_exists():
             self.picker.lift()
             return
-        self.picker = CooldownPicker(self.root, self.result, self.use_cooldowns)
+        self.picker = CooldownPicker(self.root, self.result, self.use_cooldowns, self.controls)
 
     def use_cooldowns(self, names):
         """Everyone's casts are already loaded, so changing the choice needs no new requests."""
