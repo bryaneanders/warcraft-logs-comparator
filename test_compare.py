@@ -55,6 +55,44 @@ class ParseUrl(unittest.TestCase):
                 c.parse_url(bad)
 
 
+class MoveOldFiles(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        base = Path(folder.name)
+        patch = mock.patch.object(c, "user_folder", lambda kind, app="new": base / app / kind)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.old, self.new = base / "top-log-comparator" / "config", base / "new" / "config"
+
+    def write(self, folder, name, text, age=0):
+        file = folder / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(text)
+        os.utime(file, (1000 - age, 1000 - age))
+
+    def test_moves_everything_and_removes_the_old_folder(self):
+        self.write(self.old, "api-key.txt", "key")
+        self.write(self.old, "history/a.json.gz", "a")
+        c.move_old_files()
+        self.assertEqual((self.new / "api-key.txt").read_text(), "key")
+        self.assertEqual((self.new / "history" / "a.json.gz").read_text(), "a")
+        self.assertFalse(self.old.exists())
+
+    def test_keeps_whichever_is_newer(self):
+        self.write(self.old, "api-key.txt", "old key", age=5)
+        self.write(self.new, "api-key.txt", "new key")
+        self.write(self.old, "history/a.json.gz", "later")
+        self.write(self.new, "history/a.json.gz", "earlier", age=5)
+        c.move_old_files()
+        self.assertEqual((self.new / "api-key.txt").read_text(), "new key")
+        self.assertEqual((self.new / "history" / "a.json.gz").read_text(), "later")
+
+    def test_nothing_to_move(self):
+        c.move_old_files()
+        self.assertFalse(self.new.exists())
+
+
 class UnknownReport(unittest.TestCase):
     def test_says_what_to_check(self):
         error = urllib.error.HTTPError("https://x/?api_key=secret", 400, "Bad Request", {}, None)

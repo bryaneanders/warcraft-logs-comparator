@@ -48,6 +48,9 @@ class Gui(unittest.TestCase):
         zoom = mock.patch.object(gui, "ZOOM_FILE", Path(folder.name) / "zoom.txt")
         zoom.start()
         self.addCleanup(zoom.stop)
+        layout = mock.patch.object(gui, "LAYOUT_FILE", Path(folder.name) / "layout.json")
+        layout.start()
+        self.addCleanup(layout.stop)
         past = mock.patch.object(history, "FOLDER", Path(folder.name) / "history")
         past.start()
         self.addCleanup(past.stop)
@@ -100,6 +103,17 @@ class Gui(unittest.TestCase):
         self.assertIn("Report loaded", self.status())
         self.assertEqual(self.app.fight_box.current(), len(self.app.fights) - 1)
         self.assertEqual(self.app.player_box.get(), "")
+
+    def test_focus_after_loading_is_the_first_open_choice(self):
+        app = self.app
+        for link, expected in ((LINK.split("?")[0], "fight"), (LINK.replace("fight=2", "fight=99"), "fight"),
+                               (LINK.replace("&source=7", ""), "player"), (LINK, "compare")):
+            with mock.patch.object(app.fight_box, "focus") as fight, \
+                    mock.patch.object(app.player_box, "focus") as player, \
+                    mock.patch.object(app.compare_button, "focus") as compare:
+                self.load(link)
+            called = [n for n, m in (("fight", fight), ("player", player), ("compare", compare)) if m.called]
+            self.assertEqual(called, [expected], link)
 
     def test_bad_link_shows_error_and_recovers(self):
         self.load("https://example.com")
@@ -154,6 +168,21 @@ class Gui(unittest.TestCase):
         self.app.past.selection_set(self.app.past.get_children()[row])
         self.app.open_saved()  # hidden windows on a Mac don't send the selection event
         self.root.update()
+
+    def test_sidebar_moves_and_is_remembered(self):
+        app = self.app
+        order = lambda: [str(p) for p in app.panes.panes()]
+        self.assertEqual(order(), [str(app.side), str(app.sheet)])
+        app.move_button.invoke()
+        self.assertEqual(order(), [str(app.sheet), str(app.side)])
+        self.assertEqual(app.saved_layout()["side"], "right")
+        app.move_button.invoke()
+        self.assertEqual(order(), [str(app.side), str(app.sheet)])
+
+    def test_damaged_layout_is_ignored(self):
+        for text in ("", "[]", '{"side": "up", "width": 300, "split": 0.5}', '{"side": "left", "width": "x"}'):
+            gui.LAYOUT_FILE.write_text(text)
+            self.assertEqual(self.app.saved_layout(), gui.LAYOUT)
 
     def test_headings_explain_themselves_inside_the_window(self):
         sheet = self.app.sheet

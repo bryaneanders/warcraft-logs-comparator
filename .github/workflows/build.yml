@@ -56,7 +56,7 @@ jobs:
         run: |
           options=(--noconfirm --clean --windowed --name WarcraftLogComparator --hidden-import certifi)
           if [ "$RUNNER_OS" = macOS ]; then
-            options+=(--osx-bundle-identifier io.github.bryaneanders.toplogcomparator)
+            options+=(--osx-bundle-identifier io.github.bryaneanders.warcraftlogcomparator)
           else
             options+=(--onefile)
           fi

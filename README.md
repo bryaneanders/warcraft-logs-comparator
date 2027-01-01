@@ -1,4 +1,4 @@
-# warcraft-logs-comparator
+# Warcraft Log Comparator
 
 Compare a character's performance on a fight with the top players of their spec: which abilities cost the most DPS or
 HPS, how often each was cast, and when the major cooldowns were used.
@@ -28,7 +28,7 @@ the **v1 client key**. It's saved on your computer only. Use the **API key** but
 ## Using the window
 
 Paste a report link or just its ID (the 16 characters after `/reports/`), load it, pick the fight and player, then compare. Enter does each step for you: paste, Enter, type
-part of the player's name, Enter, Enter. The list on the left switches between all top players together and each one
+part of the player's name, Enter, Enter. With only an ID, you choose the fight first. The list on the left switches between all top players together and each one
 alone. Point at a bar or a timeline dot for details.
 
 Every search box ignores case, accents and punctuation, takes words in any order ("hunter mark", "mythic kill") and
@@ -43,6 +43,8 @@ forgives missing letters.
   ability, and compares when nothing is highlighted
 - **History** keeps every comparison you make, on your computer only. Choose one to open it again without using
   requests, and **Remove** or the Delete key takes it out. Repeating the same fight, player and measure updates its entry
+- **Sidebar**: drag its edge to change its width, or the line between its two lists to share the height. Double-click
+  either to undo that. **Move** puts it on the other side. The layout is remembered
 - **Copy as text** copies the open page
 
 ## Running from source
