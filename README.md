@@ -48,8 +48,9 @@ forgives missing letters.
   Everyone is compared over the same times, counted from their own pull, so phases can start at different moments. Top
   players whose fight ended before half of that part was over are left out
 - **Copy as text** copies the open page
-- **Query in DuckDB** opens a terminal where you can [query the chosen fight with SQL](#querying-a-fight-with-sql). It
-  downloads the fight's events the first time, which takes about 5 requests per minute of fighting
+- **Query in DuckDB** (Linux only for now) opens a terminal where you can
+  [query the chosen fight with SQL](#querying-a-fight-with-sql). It downloads the fight's events the first time, which
+  takes about 5 requests per minute of fighting
 
 ## Running from source
 
@@ -64,9 +65,9 @@ such as `--start`, `--end`, `--top`, `--each`, `--timing` and `--cooldowns`.
 
 ## Querying a fight with SQL
 
-**Query in DuckDB** in the window, or `export.py` on the command line, saves every event of a fight (damage, healing,
-casts, buffs, deaths and more, for everyone in the raid and their enemies) as Parquet files. Both need the
-[DuckDB command line program](https://duckdb.org/install). Add `--open` to have `export.py` open the terminal too.
+**Query in DuckDB** in the window (Linux only for now), or `export.py` on the command line, saves every event of a fight
+(damage, healing, casts, buffs, deaths and more, for everyone in the raid and their enemies) as Parquet files. Both need
+the [DuckDB command line program](https://duckdb.org/install). Add `--open` to have `export.py` open the terminal too.
 
     python3 export.py CODE --fight 14
     duckdb CODE/report.duckdb
@@ -89,8 +90,10 @@ For example, every hit of more than 10,000 that a player took from one ability:
 limit. Fights already saved are skipped, so run it again later to carry on. To download a fight again, delete its file
 in `events`. If you move the folder, run the export again to update `report.duckdb`.
 
-The window keeps its exports with its other settings, and opens them read-only so that you can have several open. Use
-`CREATE TEMP TABLE` for results you want to reuse while it's open.
+The window opens its exports read-only so that you can have several open. Use `CREATE TEMP TABLE` for results you want to
+reuse while it's open. It keeps them in `~/.config/warcraft-logs-comparator/exports`, about 5 MB per fight, and removes
+fights you haven't opened from the window for 30 days. They're safe to delete yourself too. What you save with
+`export.py` is never removed.
 
 ## Reading the report
 

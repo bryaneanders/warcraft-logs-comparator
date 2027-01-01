@@ -498,11 +498,20 @@ class Gui(unittest.TestCase):
         self.load()
         with mock.patch.object(export, "find_duckdb", return_value="duckdb"), \
                 mock.patch.object(export, "is_saved", return_value=saved), \
+                mock.patch.object(export, "FOLDER", history.FOLDER / "exports"), \
                 mock.patch.object(export, "export", **export_result) as download, \
                 mock.patch.object(export, "open_duckdb") as opened:
             self.app.query_button.invoke()
             self.wait()
         return download, opened
+
+    def test_query_button_only_where_it_was_tried(self):
+        for shown in (True, False):
+            window = tk.Toplevel(self.root)
+            with mock.patch.object(gui, "CAN_QUERY", shown):
+                app = gui.App(window)
+            self.assertEqual(app.query_button.winfo_manager(), "pack" if shown else "")
+            window.destroy()
 
     def test_query_downloads_the_fight_then_opens_duckdb(self):
         self.assertTrue(self.app.query_button.instate(["disabled"]))

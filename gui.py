@@ -25,6 +25,7 @@ ZOOM_FILE = c.user_folder("config") / "zoom.txt"
 LAYOUT_FILE = c.user_folder("config") / "layout.json"
 # The sidebar: its side of the window, its width at normal size and the share of its height the player list gets.
 LAYOUT = {"side": "left", "width": 304, "split": 0.5}
+CAN_QUERY = sys.platform == "linux"  # opening a terminal hasn't been tried on Windows or a Mac yet
 METRICS = {"Automatic": None, "Damage (DPS)": "dps", "Healing (HPS)": "hps"}
 # The game's class colours, with the darkest ones lightened to stay readable on a dark background.
 CLASS_COLORS = {
@@ -520,7 +521,8 @@ class App:
         self.copy_button = ttk.Button(footer, text="Copy as text", command=self.copy)
         self.copy_button.pack(side="right", padx=(12, 0))
         self.query_button = ttk.Button(footer, text="Query in DuckDB", command=self.query)
-        self.query_button.pack(side="right", padx=(12, 0))
+        if CAN_QUERY:
+            self.query_button.pack(side="right", padx=(12, 0))
         zoom = ttk.Frame(footer)
         zoom.pack(side="right", padx=(12, 0))
         ttk.Button(zoom, text="−", width=2, command=lambda: self.zoom_by(-1)).pack(side="left")
@@ -923,6 +925,8 @@ class App:
 
         def work():
             program = export.find_duckdb()
+            export.mark_opened(folder, fight)
+            export.tidy(export.FOLDER)
             if not export.is_saved(folder, fight):
                 export.export(api, link, program, folder, str(fight["id"]), report=report, say=lambda text: None,
                               log=lambda text: self.results.put(("progress", text)))

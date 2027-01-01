@@ -2,6 +2,7 @@
 """Save every event of a Warcraft Logs fight as Parquet, ready to query with DuckDB."""
 
 import argparse
+import contextlib
 import json
 import os
 import shlex
@@ -9,15 +10,18 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import compare as c
 
 FOLDER = c.user_folder("config") / "exports"  # where the window saves fights
+KEEP = 30 * 86400  # how long the window keeps a fight after it was last opened
 # Linux terminals and the option after which each takes a command, the user's own choice first.
 TERMINALS = (("xdg-terminal-exec",), ("x-terminal-emulator", "-e"), ("gnome-terminal", "--"), ("ptyxis", "--"),
              ("kgx", "--"), ("konsole", "-e"), ("xfce4-terminal", "-x"), ("kitty",), ("alacritty", "-e"),
              ("foot",), ("xterm", "-e"))
+UNFINISHED = ".unfinished-"
 EVENT_COLUMNS = {
     "fight": "INTEGER", "time": "DOUBLE", "type": "VARCHAR",
     "source": "VARCHAR", "source_id": "INTEGER", "source_instance": "INTEGER", "source_kind": "VARCHAR",
@@ -149,7 +153,7 @@ def run_sql(program, sql, database=":memory:"):
 def write_parquet(program, file, columns, rows):
     """Write rows to a Parquet file, which only appears once it's complete. Returns how many there were."""
     count = 0
-    with tempfile.TemporaryDirectory(dir=file.parent, prefix=".unfinished-") as folder:
+    with tempfile.TemporaryDirectory(dir=file.parent, prefix=UNFINISHED) as folder:
         source, target = Path(folder, "rows.json"), Path(folder, "rows.parquet")
         with source.open("w", encoding="utf-8") as f:
             for count, row in enumerate(rows, 1):
@@ -186,6 +190,35 @@ def is_saved(folder, fight):
 
 def event_file(folder, fight):
     return folder / "events" / f"fight-{fight['id']:03}.parquet"
+
+
+def is_older(file, seconds):
+    return time.time() - file.stat().st_mtime > seconds
+
+
+def mark_opened(folder, fight):
+    """A fight's file is dated by when it was last opened, which decides how long it's kept."""
+    with contextlib.suppress(OSError):
+        os.utime(event_file(folder, fight))
+
+
+def tidy(root):
+    """Clear the window's own folder of fights nobody opened for a while, and of downloads that were cut off."""
+    for folder in [f for f in root.glob("*") if f.is_dir()]:
+        # Anything that can't be removed, such as a file in use, is left for next time.
+        with contextlib.suppress(OSError):
+            for part in [*folder.glob(UNFINISHED + "*"), *folder.glob(f"events/{UNFINISHED}*")]:
+                # A download still running in another window keeps adding to its files.
+                if all(is_older(f, 3600) for f in [part, *part.iterdir()]):
+                    shutil.rmtree(part, ignore_errors=True)
+            for file in folder.glob("events/fight-*.parquet"):
+                if is_older(file, KEEP):
+                    file.unlink()
+            if not any(folder.glob("events/*")) and is_older(folder / "fights.parquet", KEEP):
+                for name in ("report.duckdb", "actors.parquet", "open.command", "fights.parquet"):
+                    (folder / name).unlink(missing_ok=True)
+                (folder / "events").rmdir()
+                folder.rmdir()  # fails if someone put a file of their own here, which then stays
 
 
 # ------------------------------------------------------------ terminal

@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -127,6 +128,60 @@ class Terminal(unittest.TestCase):
             self.assertEqual(export.clean_environment()["LD_LIBRARY_PATH"], "/mine")
             del os.environ["LD_LIBRARY_PATH_ORIG"]
             self.assertNotIn("LD_LIBRARY_PATH", export.clean_environment())
+
+
+class Tidy(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+
+    def file(self, name, days=0.0):
+        file = self.root / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text("x")
+        self.age(file, days)
+        return file
+
+    def age(self, file, days):
+        os.utime(file, (time.time() - days * 86400,) * 2)
+
+    def left(self):
+        export.tidy(self.root)
+        return sorted(f.relative_to(self.root).as_posix() for f in self.root.rglob("*") if f.is_file())
+
+    def test_old_fights_go_and_recent_ones_stay(self):
+        self.file("a/fights.parquet", 50)
+        self.file("a/events/fight-001.parquet", 31)
+        self.file("a/events/fight-002.parquet", 29)
+        self.assertEqual(self.left(), ["a/events/fight-002.parquet", "a/fights.parquet"])
+
+    def test_opening_a_fight_keeps_it(self):
+        self.file("a/events/fight-002.parquet", 31)
+        export.mark_opened(self.root / "a", FIGHT)
+        self.assertEqual(self.left(), ["a/events/fight-002.parquet"])
+
+    def test_report_without_fights_goes(self):
+        for name in ("fights.parquet", "actors.parquet", "report.duckdb", "events/fight-001.parquet"):
+            self.file("a/" + name, 31)
+        self.assertEqual(self.left(), [])
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_other_files_are_never_removed(self):
+        self.file("a/fights.parquet", 99)
+        self.file("a/events/fight-001.parquet", 99)
+        self.file("a/my query.sql", 99)
+        self.file("notes.txt", 99)
+        self.assertEqual(self.left(), ["a/my query.sql", "notes.txt"])
+
+    def test_cut_off_downloads_go_but_running_ones_stay(self):
+        for name, days in (("old", 1), ("running", 0)):
+            self.file(f"a/events/.unfinished-{name}/rows.json", days)
+            self.age(self.root / f"a/events/.unfinished-{name}", 1)
+        self.assertEqual(self.left(), ["a/events/.unfinished-running/rows.json"])
+
+    def test_nothing_exported_yet(self):
+        export.tidy(self.root / "missing")
 
 
 @unittest.skipUnless(shutil.which("duckdb"), "needs the duckdb program")
