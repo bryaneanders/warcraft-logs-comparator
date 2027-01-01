@@ -33,6 +33,14 @@ class History(unittest.TestCase):
         self.assertEqual(opened.page(opened.tops[1]), result.page(result.tops[1]))
         self.assertEqual(opened.me.output, result.me.output)
 
+    def test_parts_of_the_fight_still_work(self):
+        result = comparison()
+        for p in [result.me, *result.tops]:
+            p.hits, p.presses = {"1:2": [[5, 100, 0], [40, 300, 0]]}, {"1": [5, 40]}
+        opened = history.load(history.save(result))
+        self.assertEqual(opened.cut(30, 50).me.window, (30, 50))
+        self.assertEqual(opened.cut(30, 50).page(), result.cut(30, 50).page())
+
     def test_lists_newest_first_and_replaces_repeats(self):
         for now, key, name in ((1, "a", "Old"), (2, "b", "Ann"), (3, "a", "New")):
             with mock.patch("time.time", return_value=now):

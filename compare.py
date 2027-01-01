@@ -3,6 +3,7 @@
 
 import argparse
 import contextlib
+import gzip
 import hashlib
 import io
 import json
@@ -16,7 +17,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import Counter, defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from statistics import median
 
@@ -126,6 +127,27 @@ def pick_fight(fights, wanted):
     raise UserError(f"Pick a boss fight with --fight (or 'last'):\n{listing}")
 
 
+def parse_time(text):
+    """Seconds from a time such as 1:30, or a plain number of seconds. Nothing gives None."""
+    text = (text or "").strip()
+    match = re.fullmatch(r"(?:(\d{1,3}):(?=\d\d$))?(\d{1,4})", text, re.ASCII)
+    if text and not match:
+        raise UserError(f'"{text}" isn\'t a time. Write it like 1:30, or as seconds.')
+    return int(match[1] or 0) * 60 + int(match[2]) if match else None
+
+
+def pick_window(start, end, length):
+    """The (start, end) to compare, in seconds into a fight of this length, or None for all of it."""
+    start = start or 0
+    if end is None or end >= int(length):
+        end = length
+    if start >= int(length):
+        raise UserError(f"The start time must be before the end of the fight ({clock(length)}).")
+    if end <= start:
+        raise UserError("The end time must be after the start time.")
+    return (start, end) if start or end < length else None
+
+
 # ------------------------------------------------------------------ API
 
 def secure_context():
@@ -165,9 +187,12 @@ class Api:
         self.context = secure_context()
         self.remaining = None  # requests left, as last reported by Warcraft Logs
 
-    def get(self, path, ttl=None, **params):
-        """Fetch JSON. ttl: None = never cache, otherwise the seconds a cached copy stays valid."""
-        query = urllib.parse.urlencode(sorted(params.items()))
+    def get(self, path, ttl=None, trim=None, **params):
+        """Fetch JSON. ttl: None = never cache, otherwise the seconds a cached copy stays valid.
+
+        trim cuts a big answer down before it's cached. Its name is part of the cache key.
+        """
+        query = urllib.parse.urlencode(sorted(params.items())) + (f"#{trim.__name__}" if trim else "")
         file = CACHE / (hashlib.sha256(f"{path}?{query}".encode()).hexdigest() + ".json")
         if ttl is not None:
             try:
@@ -176,6 +201,8 @@ class Api:
             except (OSError, ValueError):
                 pass
         data = self._fetch(path, params)
+        if trim:
+            data = trim(data)
         if ttl is not None:
             with contextlib.suppress(OSError):  # the cache only saves requests, so carry on without it
                 CACHE.mkdir(parents=True, exist_ok=True)
@@ -187,11 +214,13 @@ class Api:
     def _fetch(self, path, params):
         # The key is part of the URL, so never put the URL in an error message.
         url = API + urllib.parse.quote(path, safe="/:") + "?" + urllib.parse.urlencode({**params, "api_key": self.key})
-        request = urllib.request.Request(url, headers={"User-Agent": "warcraft-log-comparator/1.0"})
+        request = urllib.request.Request(url, headers={"User-Agent": "warcraft-log-comparator/1.0",
+                                                       "Accept-Encoding": "gzip"})
         try:
             with urllib.request.urlopen(request, timeout=60, context=self.context) as response:
                 self.remaining = response.headers.get("X-RateLimit-Remaining", self.remaining)
-                return json.load(response)
+                body = response.read()
+                return json.loads(gzip.decompress(body) if response.headers.get("Content-Encoding") == "gzip" else body)
         except urllib.error.HTTPError as e:
             if e.code == 429:
                 raise UserError("Warcraft Logs' request limit is used up. Finished downloads are cached, "
@@ -202,7 +231,7 @@ class Api:
                 raise ApiError("Warcraft Logs can't find that report. Check the link or ID, and that the report "
                                "isn't private.") from None
             raise ApiError(f"Warcraft Logs returned HTTP {e.code} for {path}.") from None
-        except (OSError, ValueError) as e:
+        except (OSError, EOFError, ValueError) as e:
             raise ApiError(f"Could not read {path} from Warcraft Logs ({type(e).__name__}).") from None
 
 
@@ -211,7 +240,7 @@ class Api:
 @dataclass
 class Performance:
     name: str
-    seconds: float
+    seconds: float  # how long the compared part lasted
     output: list
     casts: list
     info: dict = field(default_factory=dict)
@@ -221,10 +250,55 @@ class Performance:
     url: str | None = None
     timeline: dict = field(default_factory=dict)  # ability name -> seconds into the fight of each cast
     phases: list = field(default_factory=list)  # (phase number, seconds into the fight)
+    start: float = 0  # where the compared part starts, in seconds into the fight
+    length: float | None = None  # of the whole fight, when only a part is compared
+    hits: dict = field(default_factory=dict)  # "ability ID:source ID" -> [[second, output, overhealing], ...]
+    presses: dict = field(default_factory=dict)  # ability ID -> the second of each cast
+
+    @property
+    def fight_seconds(self):
+        return self.seconds if self.length is None else self.length
+
+    @property
+    def window(self):
+        return None if self.length is None else (self.start, self.start + self.seconds)
 
     @property
     def rate(self):
         return sum(e["total"] for e in self.output) / self.seconds
+
+    def cut(self, start, end):
+        """The same performance over a part of the fight, worked out from the events already loaded."""
+        end = self.seconds if end >= self.seconds else int(end)
+
+        def share(moments, column=None):
+            """How much of the whole fight's total happened in this part."""
+            def add(rows):
+                return sum(r[column] for r in rows) if column is not None else len(rows)
+            whole = add(moments)
+            if not whole:  # nothing says when it happened, so spread it evenly
+                return (end - start) / self.seconds
+            return add([m for m in moments if start <= (m if column is None else m[0]) < end]) / whole
+
+        def cut_output(e):
+            # Shares are taken of the site's own totals, so all parts together always add up to those.
+            parts = [cut_output(s) for s in e.get("subentries") or []]
+            if parts:
+                wasted = sum(s["overheal"] for s in parts)
+                return {**e, "total": sum(s["total"] for s in parts), "overheal": wasted,
+                        "subentries": [s for s in parts if s["total"] or s["overheal"]]}
+            moments = self.hits.get(f"{e.get('guid')}:{e.get('actor')}", [])
+            return {**e, "total": round(e["total"] * share(moments, 1)),
+                    "overheal": round((e.get("overheal") or 0) * share(moments, 2)) if e.get("overheal") else 0}
+
+        def cut_casts(e):
+            ids = {str(x.get("guid")) for x in (e, *(e.get("subentries") or []))}
+            count = cast_count(e) * share([t for i in ids for t in self.presses.get(i, [])])
+            return {"name": e["name"], "guid": e.get("guid"), "total": count}
+
+        return replace(self, seconds=end - start, start=start, length=self.seconds, ranked=None,
+                       output=[e for e in map(cut_output, self.output) if e["total"] or e["overheal"]],
+                       casts=[e for e in map(cut_casts, self.casts) if e["total"]])
 
 
 @dataclass
@@ -358,6 +432,7 @@ class Cooldown:
     my_count: int
     top_count: float
     uses: list
+    used: bool = True  # whether you used it at any time in the fight
 
 
 def gaps(times):
@@ -433,22 +508,28 @@ def compare_cooldown(name, me, tops):
         if my_time is not None:
             off = int(my_time) - int(times[j])
             note = "on time" if abs(off) <= 3 else f"{abs(off)}s {'late' if off > 0 else 'early'}"
-        elif times[j] >= me.seconds:
+        elif times[j] >= me.fight_seconds:
             note = "your fight had ended"
-        elif waits and max((t for t in mine if t < times[j]), default=-1e6) + min(waits) > me.seconds:
+        elif waits and max((t for t in mine if t < times[j]), default=-1e6) + min(waits) > me.fight_seconds:
             note = "probably not ready again before your fight ended"
         else:
             note, missed = "missed", True
         uses.append(Use(my_time, times[j], phase, len(slots[j]), note, missed))
-    return Cooldown(name, len(mine), median(len(p.timeline.get(name, [])) for p in tops), uses)
+
+    def inside(t):
+        return t is not None and (not me.window or me.window[0] <= t <= me.window[1])
+    # Uses are matched over the whole fight first, so one just outside the compared part still finds its partner.
+    return Cooldown(name, sum(map(inside, mine)), median(sum(map(inside, p.timeline.get(name, []))) for p in tops),
+                    [u for u in uses if inside(u.mine) or inside(u.top)], bool(mine))
 
 
 def compare_timing(names, me, tops):
     def size(cd):
         # Never using something is usually a talent, race or item difference, so those go last.
-        return (not cd.my_count, -sum(u.missed for u in cd.uses),
+        return (not cd.used, -sum(u.missed for u in cd.uses),
                 -sum(abs(u.mine - u.top) for u in cd.uses if u.mine is not None and u.top is not None), cd.name)
-    return sorted((compare_cooldown(n, me, tops) for n in names), key=size)
+    found = [compare_cooldown(n, me, tops) for n in names]
+    return sorted((cd for cd in found if cd.uses or not me.window), key=size)
 
 
 def read_timeline(events, player_id, start):
@@ -474,16 +555,36 @@ def find_spec(summary, player):
     return cls or player["type"], spec
 
 
-def load_timing(api, code, fight, player, p, ttl=None):
-    events, start = [], fight["start_time"]
+def load_events(api, code, fight, player, view, ttl=None, trim=None):
+    """Every page of a player's events for the whole fight."""
+    pages, start = [], fight["start_time"]
     while start is not None and start < fight["end_time"]:
-        page = api.get(f"report/events/casts/{code}", ttl, start=start, end=fight["end_time"],
+        page = api.get(f"report/events/{view}/{code}", ttl, trim, start=start, end=fight["end_time"],
                        sourceid=player["id"], translate="true")
-        events += page.get("events") or []
+        pages.append(page)
         following = page.get("nextPageTimestamp")
         start = following if following and following > start else None
-    p.timeline = read_timeline(events, player["id"], fight["start_time"])
-    p.phases = [(x["id"], (x["startTime"] - fight["start_time"]) / 1000) for x in fight.get("phases") or []]
+    return pages
+
+
+def read_hits(page, start, players):
+    """Add up events per second for each ability and source. players: for healing, who counts as healed."""
+    hits = defaultdict(dict)
+    for e in page.get("events") or []:
+        if not e.get("ability") or players is not None and e.get("targetID") not in players:
+            continue  # the site leaves out healing on pets
+        amount, wasted = e.get("amount") or 0, e.get("overheal") or 0
+        if e["type"] == "damage":
+            amount += e.get("absorbed") or 0
+            if players is not None:
+                amount = -amount  # Spirit Link takes health as well as giving it
+        elif e["type"] == "removebuff":
+            amount, wasted = 0, e.get("absorb") or 0  # what was left of a shield
+        second = (e["timestamp"] - start) // 1000
+        moment = hits[f"{e['ability']['guid']}:{e.get('sourceID')}"].setdefault(second, [second, 0, 0])
+        moment[1] += amount
+        moment[2] += wasted
+    return {k: [m for m in seconds.values() if m[1] or m[2]] for k, seconds in hits.items()}
 
 
 def load_performance(api, code, fight, player, metric, ttl=None, ranked=None):
@@ -498,11 +599,28 @@ def load_performance(api, code, fight, player, metric, ttl=None, ranked=None):
     info = info if isinstance(info, dict) else {}
     # The summary's own itemLevel doesn't match the site; the gear stats do.
     item_level = ((info.get("stats") or {}).get("Item Level") or {}).get("max") or summary.get("itemLevel") or 0
-    return summary, Performance(player["name"], (fight["end_time"] - fight["start_time"]) / 1000, output, casts,
-                                info, item_level, ranked)
+    p = Performance(player["name"], (fight["end_time"] - fight["start_time"]) / 1000, output, casts, info, item_level,
+                    ranked)
+
+    # The events say when everything happened, which allows comparing any part of the fight without more requests.
+    players = {x.get("id") for x in summary.get("composition") or []} if metric == "hps" else None
+
+    def per_second(page):
+        return {"hits": read_hits(page, fight["start_time"], players),
+                "nextPageTimestamp": page.get("nextPageTimestamp")}
+    for page in load_events(api, code, fight, player, view, ttl, per_second):
+        for key, moments in page["hits"].items():
+            p.hits.setdefault(key, []).extend(moments)
+    events = [e for page in load_events(api, code, fight, player, "casts", ttl) for e in page.get("events") or []]
+    for e in events:
+        if e.get("type") == "cast" and e.get("ability"):
+            p.presses.setdefault(str(e["ability"]["guid"]), []).append((e["timestamp"] - fight["start_time"]) // 1000)
+    p.timeline = read_timeline(events, player["id"], fight["start_time"])
+    p.phases = [(x["id"], (x["startTime"] - fight["start_time"]) / 1000) for x in fight.get("phases") or []]
+    return p
 
 
-def load_top(api, fight, class_id, spec_id, metric, count, me, log, timing=False):
+def load_top(api, fight, class_id, spec_id, metric, count, me, log):
     tops, skipped, page = [], 0, 1
     while len(tops) < count:
         ranking = api.get(f"rankings/encounter/{fight['boss']}", RANKINGS_TTL, metric=metric, page=page,
@@ -521,9 +639,7 @@ def load_top(api, fight, class_id, spec_id, metric, count, me, log, timing=False
                 their_fight = next(f for f in report["fights"] if f["id"] == r["fightID"])
                 matches = [p for p in players_in(report, r["fightID"]) if p["name"] == r["name"]]
                 player = next((p for p in matches if p.get("server") == r.get("serverName")), None) or matches[0]
-                _, p = load_performance(api, r["reportID"], their_fight, player, metric, forever, r["total"])
-                if timing:
-                    load_timing(api, r["reportID"], their_fight, player, p, forever)
+                p = load_performance(api, r["reportID"], their_fight, player, metric, forever, r["total"])
                 p.rank = position
                 p.url = (f"https://www.warcraftlogs.com/reports/{r['reportID']}?fight={r['fightID']}"
                          f"&type={'healing' if metric == 'hps' else 'damage-done'}&source={player['id']}")
@@ -637,8 +753,11 @@ def phase_starts(me, tops):
     return [(n, t, median(starts[n])) for n, t in me.phases[1:] if starts[n]]
 
 
-def log_notes(tops, skipped, unit):
+def log_notes(tops, skipped, unit, left_out=0):
     notes = []
+    if left_out:
+        notes.append(f"Left out {left_out} top player{'' if left_out == 1 else 's'} whose fight ended too early for "
+                     "this part.")
     if skipped:
         notes.append(f"Skipped {skipped} hidden or unreadable top logs.")
     off = [p for p in tops if p.ranked and abs(p.rate / p.ranked - 1) > 0.05]
@@ -648,10 +767,10 @@ def log_notes(tops, skipped, unit):
     return notes
 
 
-def print_report(me, tops, skipped, result, metric, title, limit, cooldowns=()):
+def print_report(me, tops, skipped, result, metric, title, limit, cooldowns=(), left_out=0):
     unit = metric.upper()
     rate = median(p.rate for p in tops)
-    lengths = sorted(p.seconds for p in tops)
+    lengths = sorted(p.fight_seconds for p in tops)
     solo = tops[0] if len(tops) == 1 else None
     them = "Them" if solo else "Top"
     print(title)
@@ -662,11 +781,11 @@ def print_report(me, tops, skipped, result, metric, title, limit, cooldowns=()):
     print(f"\n{'':14}{'You':>10}{'Them' if solo else f'Top {len(tops)} median':>16}")
     print(f"{unit:14}{short(me.rate):>10}{short(rate):>16}   {me.rate / rate - 1:+.1%}")
     print(f"{'Item level':14}{me.item_level:>10.0f}{median(p.item_level for p in tops):>16.0f}")
-    print(f"{'Fight length':14}{clock(me.seconds):>10}{clock(median(lengths)):>16}"
+    print(f"{'Fight length':14}{clock(me.fight_seconds):>10}{clock(median(lengths)):>16}"
           + ("" if solo else f"   (top range {clock(lengths[0])}-{clock(lengths[-1])})"))
     if metric == "hps":
         print(f"{'Overhealing':14}{overhealing(me):>10.0%}{median(overhealing(p) for p in tops):>16.0%}")
-    for note in log_notes(tops, skipped, unit):
+    for note in log_notes(tops, skipped, unit, left_out):
         print(note)
 
     print(f"\nABILITIES BY {unit} GAP, FROM FURTHEST BEHIND (-) TO FURTHEST AHEAD (+)")
@@ -715,12 +834,14 @@ def print_timing(me, tops, cooldowns):
     if starts:
         print("Phase starts (you vs " + them.lower() + "): "
               + ", ".join(f"P{n} {clock(mine)} vs {clock(top)}" for n, mine, top in starts))
+    if not cooldowns:
+        print("  None of them were used in this part of the fight.")
     for cd in cooldowns:
         print(f"\n  {pad(cd.name, 31)} you {cd.my_count}, {them.lower()} {cd.top_count:g}")
         if not cd.top_count and not any(u.top is not None for u in cd.uses):
             print(f"    {'They' if solo else 'Most top players'} didn't use it.")
             continue
-        if not cd.my_count:
+        if not cd.used:
             print("    You never used it. It may be a talent, race or item you don't have.\n"
                   f"    {them}: " + ", ".join(at(u.top, u.top_phase) for u in cd.uses))
             continue
@@ -801,6 +922,27 @@ class Comparison:
     cls: str = ""
     fight: str = ""
     key: str = ""  # the same for every comparison of this fight, player and measure
+    left_out: int = 0  # top players left out because their fight ended too early for this part
+
+    @property
+    def can_cut(self):
+        """Whether it has the events that time ranges need. Those saved by older versions don't."""
+        return all(p.hits for p in [self.me, *self.tops])
+
+    def cut(self, start=None, end=None):
+        """This comparison over a part of the fight only. Needs no requests."""
+        part = pick_window(start, end, self.me.seconds)
+        if not part:
+            return self
+        if not self.can_cut:
+            raise UserError("This comparison was saved by an older version. Compare again to pick a part of the fight.")
+        # A player whose fight covered less than half of it would say little about it.
+        tops = [p for p in self.tops if p.seconds >= sum(part) / 2]
+        if not tops:
+            raise UserError("None of these top players' fights lasted that long. Try an earlier time.")
+        name = f"{clock(part[0])}-{clock(part[1])} of {self.fight}"
+        return replace(self, me=self.me.cut(*part), tops=[p.cut(*part) for p in tops], fight=name,
+                       title=self.title.replace(self.fight, name), left_out=len(self.tops) - len(tops))
 
     def page(self, top=None, limit=20):
         """The report as text: against everyone, or against one top player."""
@@ -808,7 +950,7 @@ class Comparison:
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             print_report(self.me, tops, 0 if top else self.skipped, compare(self.me, tops), self.metric, self.title,
-                         limit, self.cooldowns)
+                         limit, self.cooldowns, 0 if top else self.left_out)
             if self.timing and not self.cooldowns and not top:
                 print("\nNo major cooldowns shared by most top players were found.")
         return out.getvalue()
@@ -842,11 +984,9 @@ def build_comparison(api, link, fight, player, top=10, metric=None, spec=None, t
     if not spec_row:
         raise UserError(f"Couldn't tell which {cls} spec {player['name']} played. Pass it with --spec.")
 
-    _, me = load_performance(api, link.code, fight, player, metric)
+    me = load_performance(api, link.code, fight, player, metric)
     timing = timing or cooldowns is not None
-    if timing:
-        load_timing(api, link.code, fight, player, me)
-    tops, skipped = load_top(api, fight, class_row["id"], spec_row["id"], metric, top, player, log, timing)
+    tops, skipped = load_top(api, fight, class_row["id"], spec_row["id"], metric, top, player, log)
     title = (f"{player['name']}, {spec_row['name']} {class_row['name']}: {fight['name']} "
              f"({DIFFICULTIES.get(fight.get('difficulty'), 'difficulty ' + str(fight.get('difficulty')))}"
              f"{'' if fight.get('kill') else ', WIPE compared with kills'})")
@@ -866,8 +1006,10 @@ def run(args):
     report = load_report(api, link)
     fight = pick_fight(report["fights"], args.fight or link.fight)
     player = pick_player(players_in(report, fight["id"]), args.player, link.source)
+    start, end = parse_time(args.start), parse_time(args.end)
+    pick_window(start, end, (fight["end_time"] - fight["start_time"]) / 1000)  # complain before loading everything
     result = build_comparison(api, link, fight, player, args.top, args.metric, args.spec, args.timing, args.cooldowns,
-                              log)
+                              log).cut(start, end)
     print(result.page(limit=args.limit), end="")
     if args.each and len(result.tops) > 1:
         for i, top in enumerate(result.tops, 1):
@@ -880,10 +1022,12 @@ def main():
     parser.add_argument("url", help="report link, in quotes, or just the report ID")
     parser.add_argument("--player", help="character name (not needed if the link has source=)")
     parser.add_argument("--fight", help="fight number or 'last', if the link doesn't have one")
+    parser.add_argument("--start", metavar="TIME", help="compare only from this time into the fight, e.g. 1:30")
+    parser.add_argument("--end", metavar="TIME", help="compare only up to this time into the fight, e.g. 2:45")
     parser.add_argument("--top", type=positive, default=10, help="how many top players to compare with (default 10)")
     parser.add_argument("--each", action="store_true", help="also print a page comparing you with each top player")
     parser.add_argument("--timing", action="store_true",
-                        help="also compare when major cooldowns were used (1 more request per player)")
+                        help="also compare when major cooldowns were used")
     parser.add_argument("--cooldowns", metavar="NAMES",
                         help='compare the timing of these abilities instead, e.g. "Trueshot, Volley"')
     parser.add_argument("--metric", choices=("dps", "hps"), help="default: hps for healers, otherwise from the link")

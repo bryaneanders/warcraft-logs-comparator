@@ -98,6 +98,77 @@ class Gui(unittest.TestCase):
         self.app.url.set(LINK + "0")
         self.assertTrue(self.app.compare_button.instate(["disabled"]))
 
+    def type_times(self, start, end):
+        self.app.start_time.set(start)
+        self.app.end_time.set(end)
+        self.app.change_times()
+
+    def timed_comparison(self, name="Zed", fight=2):
+        people = [performance(name, 60000), performance("Amy", 90000, 1), performance("Bob", 90000, 2)]
+        for p in people:
+            p.hits, p.presses = {"1:None": [[5, 100, 0], [40, 300, 0]]}, {"1": [5, 40]}
+        people[2].seconds = 30
+        return c.Comparison(people[0], people[1:], 0, "dps", "T", False, [], "Survival", "Hunter", "Boss",
+                            f"code-{fight}-{name}-dps")
+
+    def test_time_range(self):
+        app = self.app
+        self.assertTrue(app.time_boxes[0].instate(["disabled"]))
+        app.api = mock.Mock(remaining="5")
+        app.finished(self.timed_comparison())
+        app.refresh()
+        self.assertTrue(app.time_boxes[0].instate(["!disabled"]))
+        self.assertEqual((app.start_time.get(), app.end_time.get()), ("0:00", "1:00"))
+        app.pages.selection_set("0")
+        self.type_times("0:30", "0:50")
+        self.assertEqual(self.status(), "Showing 0:30 to 0:50.")
+        self.assertEqual(app.result.me.output[0]["total"], 45000)
+        self.assertEqual([p.name for p in app.result.tops], ["Amy"])
+        for start, end, problem in (("x", "1:00", "isn't a time"), ("0:30", "0:20", "after the start"),
+                                    ("2:00", "", "before the end")):
+            self.type_times(start, end)
+            self.assertIn(problem, self.status())
+            self.assertEqual(app.result.me.window, (30, 50))
+        self.type_times("0:00", "1:00")
+        self.assertIs(app.result, app.whole)
+        self.assertEqual(len(app.pages.get_children()), 3)
+        self.assertEqual(len(app.saved), 1)
+
+    def test_time_range_stays_for_the_same_fight(self):
+        app = self.app
+        app.show(self.timed_comparison())
+        self.type_times("0:30", "0:50")
+        app.show(self.timed_comparison("Amy"))
+        self.assertEqual((app.result.me.window, app.start_time.get()), ((30, 50), "0:30"))
+        app.show(self.timed_comparison(fight=3))
+        self.assertEqual((app.result.me.window, app.start_time.get()), (None, "0:00"))
+
+    def test_time_range_keeps_the_open_player(self):
+        app = self.app
+        app.show(self.timed_comparison())
+        app.pages.selection_set("1")
+        self.type_times("0:00", "0:20")
+        self.assertEqual(app.selected_top().name, "Bob")
+        self.type_times("0:30", "0:50")  # Bob's fight was over by then
+        self.assertEqual([p.name for p in app.result.tops], ["Amy"])
+        self.assertIsNone(app.selected_top())
+
+    def test_report_on_a_part_of_the_fight(self):
+        def part(name, uses):
+            return c.Performance(name, 30, [{"name": "Shot", "guid": 1, "total": 9000}], [], rank=1, start=100,
+                                 length=300, timeline={"Burst": uses}, phases=[(1, 0), (2, 110), (3, 250)])
+        me, tops = part("Zed", [95, 120]), [part("Amy", [105, 122])]
+        result = c.Comparison(me, tops, 0, "dps", "T", True, ["Burst"], "Survival", "Hunter",
+                              "1:40-2:10 of Boss")
+        self.app.show(result)
+        canvas = self.app.sheet.canvas
+        words = [canvas.itemcget(i, "text") for i in canvas.find_all() if canvas.type(i) == "text"]
+        self.assertIn("P1", words)
+        self.assertIn("P2", words)
+        self.assertNotIn("P3", words)
+        self.assertIn("2:00", words)
+        self.assertNotIn("0:30", words)
+
     def test_id_alone_loads_the_last_boss_fight(self):
         self.load("1M9D4mbcGXKTYFZB")
         self.assertIn("Report loaded", self.status())

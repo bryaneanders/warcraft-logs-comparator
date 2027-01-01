@@ -1,5 +1,6 @@
 """A scrolling page of headings, tables and cooldown timelines, drawn on a Tk canvas."""
 
+import math
 import tkinter as tk
 from dataclasses import dataclass
 from tkinter import font, ttk
@@ -263,15 +264,18 @@ class Sheet(ttk.Frame):
         """Two lanes per cooldown, yours over theirs, with a line joining each matched pair of uses."""
         label, lane = 230, 20
         x0, x1 = MARGIN + label + 44, self.width - MARGIN - 16
-        longest = max([me.seconds, top_seconds] + [u.top for cd in cooldowns for u in cd.uses if u.top is not None])
+        edges = me.window or (0, max(me.seconds, top_seconds))
+        used = [t for cd in cooldowns for u in cd.uses for t in (u.mine, u.top) if t is not None]
+        first, last = min([edges[0], *used]), max([edges[1], *used])
 
         def at(seconds):
-            return x0 + (x1 - x0) * seconds / longest
+            return x0 + (x1 - x0) * (min(max(seconds, first), last) - first) / (last - first)
 
         # Axis
         top_y = self.y + 12
-        step = next(s for s in (30, 60, 120, 300, 600) if longest / s <= 12 or s == 600)
-        ticks = range(0, int(longest) + 1, step)
+        room = min(12, (x1 - x0) * self.scale / (1.5 * self.fonts["small"].measure("00:00")))
+        step = next(s for s in (5, 10, 30, 60, 120, 300, 600) if (last - first) / s <= room or s == 600)
+        ticks = range(math.ceil(first / step) * step, int(last) + 1, step)
         for t in ticks:
             self.write(at(t), top_y, c.clock(t), MUTED, "small", "center")
         self.y += 26
@@ -280,9 +284,9 @@ class Sheet(ttk.Frame):
         def lanes(name):
             mine, theirs = self.y + 12, self.y + 12 + lane
             self.write(MARGIN + 10, (mine + theirs) / 2, self.fit(name, label - 20, "strong"), style="strong")
-            for y, who, seconds in ((mine, "You", me.seconds), (theirs, top_name, top_seconds)):
+            for y, who, seconds in ((mine, "You", me.fight_seconds), (theirs, top_name, top_seconds)):
                 self.write(x0 - 10, y, who, MUTED, "small", "e")
-                self.canvas.create_line(x0, y, at(seconds), y, fill=LINE, width=2)
+                self.canvas.create_line(at(edges[0]), y, at(min(seconds, edges[1])), y, fill=LINE, width=2)
             self.y += lane + 24
             return mine, theirs
 
@@ -290,6 +294,8 @@ class Sheet(ttk.Frame):
             mine, theirs = lanes("Boss phases")
             for y, which in ((mine, 1), (theirs, 2)):
                 marks = [(1, 0)] + [(s[0], s[which]) for s in starts]
+                # Start with the phase already going on, when only a part of the fight is shown.
+                marks = [m for m, after in zip(marks, [*marks[1:], (0, math.inf)]) if m[1] <= last and after[1] > first]
                 for number, start in marks:
                     x = at(start)
                     self.canvas.create_line(x, y - 7, x, y + 7, fill=MUTED, width=2)
@@ -305,7 +311,7 @@ class Sheet(ttk.Frame):
                     self.dot(at(u.mine), mine, color, f"{words}\nYou {c.clock(u.mine)}")
                 if u.top is not None:
                     self.dot(at(u.top), theirs, TEXT, f"{words}\n{top_name} {c.clock(u.top)}")
-                if u.missed and cd.my_count:
+                if u.missed and cd.used:
                     x = at(u.top)
                     cross = [self.canvas.create_line(x - 4, mine + a, x + 5, mine - a, fill=BEHIND, width=2)
                              for a in (-4, 4)]

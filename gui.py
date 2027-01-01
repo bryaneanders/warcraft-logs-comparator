@@ -174,7 +174,7 @@ def draw_report(sheet, result, top=None, find=""):
             sheet.link("Open their log", lambda: webbrowser.open(solo.url))
     else:
         sheet.paragraph(f"Compared with the median of {len(tops)} top players")
-    for note in c.log_notes(tops, 0 if top else result.skipped, unit):
+    for note in c.log_notes(tops, 0 if top else result.skipped, unit, 0 if top else result.left_out):
         sheet.paragraph(note)
     sheet.y += 10
 
@@ -183,9 +183,9 @@ def draw_report(sheet, result, top=None, find=""):
     if result.metric == "hps":
         mine, theirs = c.overhealing(me), median(c.overhealing(p) for p in tops)
         overview.append(["Overhealing", f"{mine:.0%}", f"{theirs:.0%}", f"{(mine - theirs) * 100:+.0f} points"])
-    length = median(p.seconds for p in tops)
+    length = median(p.fight_seconds for p in tops)
     level = median(p.item_level for p in tops)
-    overview.append(["Fight length", c.clock(me.seconds), c.clock(length), f"{me.seconds - length:+.0f}s"])
+    overview.append(["Fight length", c.clock(me.fight_seconds), c.clock(length), f"{me.fight_seconds - length:+.0f}s"])
     overview.append(["Item level", f"{me.item_level:g}", f"{level:g}", f"{me.item_level - level:+g}"])
     overview += [[name, f"{mine:g}", f"{theirs:g}", f"{mine - theirs:+g}"]
                  for name, mine, theirs in c.shared_stats(me, tops)]
@@ -247,9 +247,10 @@ def draw_timing(sheet, me, tops, cooldowns, them, color):
     sheet.heading("Cooldown timing", "Lines join your use to the matching one. A slanted line means you were early or "
                   "late, and a red cross is a use you missed.")
     if not cooldowns:
-        sheet.paragraph("No major cooldowns are shared by most top players. Use the Cooldowns button to pick some.")
+        sheet.paragraph("None of the compared cooldowns were used in this part of the fight." if me.window else
+                        "No major cooldowns are shared by most top players. Use the Cooldowns button to pick some.")
         return
-    sheet.timeline(me, them, median(p.seconds for p in tops), c.phase_starts(me, tops), cooldowns, color)
+    sheet.timeline(me, them, median(p.fight_seconds for p in tops), c.phase_starts(me, tops), cooldowns, color)
     sheet.y += 12
 
     def at(seconds, phase):
@@ -259,14 +260,14 @@ def draw_timing(sheet, me, tops, cooldowns, them, color):
     for cd in cooldowns:
         rows.append(f"{cd.name}: you used it {cd.my_count}×, {'they' if solo else 'top'} {cd.top_count:g}×")
         for u in cd.uses:
-            note = u.note if cd.my_count else "you never used it"
-            bad = cd.my_count and (u.missed or "late" in note)
+            note = u.note if cd.used else "you never used it"
+            bad = cd.used and (u.missed or "late" in note)
             row = [at(u.mine, c.phase_at(me, u.mine) if u.mine is not None else None), at(u.top, u.top_phase),
                    Cell(note[0].upper() + note[1:], BEHIND_TEXT if bad else TEXT)]
             rows.append(row if solo else row + [f"{u.used_by} of {len(tops)}" if u.top is not None else ""])
     columns = [Column("You", 110), Column(them, 110), Column("Result", 0, "w")]
     sheet.table(columns if solo else columns + [Column("Top players", 120)], rows, max_width=720)
-    if any(not cd.my_count for cd in cooldowns):
+    if any(not cd.used for cd in cooldowns):
         sheet.paragraph("If you never used something, it may be a talent, race or item you don't have.")
 
 
@@ -436,7 +437,7 @@ class App:
     def __init__(self, root):
         self.root = root
         self.results = queue.Queue()
-        self.link = self.report = self.api = self.result = self.picker = self.key_dialog = None
+        self.link = self.report = self.api = self.whole = self.result = self.picker = self.key_dialog = None
         self.open_file = None  # the history entry on show
         self.loaded_url = ""
         self.fights, self.players = [], []
@@ -484,13 +485,24 @@ class App:
         options = ttk.Frame(form)
         options.grid(row=2, column=0, columnspan=5, sticky="ew")
         ttk.Label(options, text="Top players").pack(side="left")
-        self.top = tk.StringVar(value="2")
+        self.top = tk.StringVar(value="10")
         top_box = ttk.Spinbox(options, from_=1, to=50, width=4, textvariable=self.top)
-        top_box.pack(side="left", padx=(10, 24))
+        top_box.pack(side="left", padx=(10, 16))
         ttk.Label(options, text="Measure").pack(side="left")
         self.metric = tk.StringVar(value="Automatic")
-        metric_box = ttk.Combobox(options, textvariable=self.metric, values=list(METRICS), state="readonly", width=15)
-        metric_box.pack(side="left", padx=(10, 24))
+        metric_box = ttk.Combobox(options, textvariable=self.metric, values=list(METRICS), state="readonly", width=11)
+        metric_box.pack(side="left", padx=(10, 16))
+        self.start_time, self.end_time = tk.StringVar(), tk.StringVar()
+        self.times = None  # the (start, end) on show, as typed
+        self.time_boxes = []
+        for text, time_text in (("From", self.start_time), ("to", self.end_time)):
+            ttk.Label(options, text=text).pack(side="left")
+            box = ttk.Entry(options, textvariable=time_text, width=6)
+            box.pack(side="left", padx=(10, 10 if text == "From" else 16))
+            box.bind("<Control-a>", self.select_all)
+            for event in ("<Return>", "<KP_Enter>", "<FocusOut>"):
+                box.bind(event, lambda e: self.change_times())
+            self.time_boxes.append(box)
         for box in (top_box, metric_box):
             box.bind("<Return>", lambda e: self.go())
             box.bind("<KP_Enter>", lambda e: self.go())
@@ -498,14 +510,14 @@ class App:
         ttk.Checkbutton(options, text="Cooldown timing", variable=self.timing).pack(side="left", padx=(0, 10))
         self.cooldown_button = ttk.Button(options, command=self.pick_cooldowns)
         self.cooldown_button.pack(side="left")
-        self.copy_button = ttk.Button(options, text="Copy as text", command=self.copy)
-        self.copy_button.pack(side="right")
 
         # Packed before the report so it stays visible when the window is small.
         footer = ttk.Frame(root, padding=(16, 8))
         footer.pack(side="bottom", fill="x")
         self.key_button = ttk.Button(footer, text="API key", command=self.ask_key)
         self.key_button.pack(side="right", padx=(12, 0))
+        self.copy_button = ttk.Button(footer, text="Copy as text", command=self.copy)
+        self.copy_button.pack(side="right", padx=(12, 0))
         zoom = ttk.Frame(footer)
         zoom.pack(side="right", padx=(12, 0))
         ttk.Button(zoom, text="−", width=2, command=lambda: self.zoom_by(-1)).pack(side="left")
@@ -566,6 +578,7 @@ class App:
             divided.bind("<Button-1>", lambda e: setattr(self, "dragging", True))
             divided.bind("<ButtonRelease-1>", lambda e: self.divider_moved())
             divided.bind("<Double-Button-1>", self.reset_divider)
+        self.panes.bind("<Destroy>", lambda e: self.placing and root.after_cancel(self.placing))
         self.sheet.show(self.draw_empty)
         self.bind_zoom("Command" if mac else "Control")
         self.set_zoom(self.saved_zoom(), save=False)
@@ -786,6 +799,8 @@ class App:
             box.set_enabled(loaded and not self.busy)
         ready = loaded and not self.busy and self.player_box.current() >= 0
         self.compare_button.state(["!disabled" if ready else "disabled"])
+        for box in self.time_boxes:
+            box.state(["!disabled" if self.whole and self.whole.can_cut and not self.busy else "disabled"])
         can_pick = self.result and self.result.timing and not self.busy
         self.cooldown_button.state(["!disabled" if can_pick else "disabled"])
         self.cooldown_button.configure(
@@ -958,7 +973,10 @@ class App:
 
     def show(self, result):
         """Put a comparison on the page. Returns what to tell the user if their picked cooldowns were dropped."""
-        self.result = result
+        # A chosen part of the fight stays for other players in the same fight.
+        if not self.whole or self.whole.key.rsplit("-", 2)[0] != result.key.rsplit("-", 2)[0]:
+            self.times = None
+        self.whole = result  # the entire fight, from which self.result shows a part
         self.automatic = list(result.cooldowns)
         reset = False
         if result.timing and self.chosen:
@@ -969,7 +987,39 @@ class App:
                 result.cooldowns = kept
             self.chosen = kept or None
             reset = not kept
+        try:
+            self.result = result.cut(*map(c.parse_time, self.times or ()))
+        except c.UserError:
+            self.result = self.times = None
+        if not self.times:
+            self.result, self.times = result, (c.clock(0), c.clock(result.me.seconds))
+        self.start_time.set(self.times[0])
+        self.end_time.set(self.times[1])
+        self.list_pages()
+        if self.root.focus_get() in (self.compare_button, self.root, None):
+            self.pages.focus_set()  # the arrow keys now switch between players
+            self.pages.focus("all")
+        return " Nobody used the cooldowns you picked, so the automatic choice is back." if reset else ""
 
+    def change_times(self):
+        """Show the part of the fight typed in the time boxes. Everything needed is already loaded."""
+        times = self.start_time.get().strip(), self.end_time.get().strip()
+        if not self.whole or self.busy or times == self.times:
+            return
+        try:
+            result = self.whole.cut(*map(c.parse_time, times))
+        except c.UserError as e:
+            self.say(str(e), error=True)
+            return
+        top = self.selected_top()
+        self.result, self.times = result, times
+        self.list_pages(top)
+        part = result.me.window
+        self.say(f"Showing {c.clock(part[0])} to {c.clock(part[1])}." if part else "Showing the whole fight.")
+
+    def list_pages(self, chosen=None):
+        """List everyone to compare with, and open the page for everyone or for the chosen top player."""
+        result = self.result
         self.pages.delete(*self.pages.get_children())
         self.pages.heading("rate", text=result.metric.upper(), anchor="e")
         everyone = f"All {len(result.tops)} (median)" if len(result.tops) > 1 else result.tops[0].name
@@ -977,12 +1027,9 @@ class App:
         if len(result.tops) > 1:
             for i, top in enumerate(result.tops):
                 self.pages.insert("", "end", iid=str(i), text=f"{top.rank}. {top.name}", values=(c.short(top.rate),))
-        self.pages.selection_set("all")
+        found = [str(i) for i, p in enumerate(result.tops) if chosen and (p.rank, p.name) == (chosen.rank, chosen.name)]
+        self.pages.selection_set(found[0] if found and len(result.tops) > 1 else "all")
         self.show_page()
-        if self.root.focus_get() in (self.compare_button, self.root, None):
-            self.pages.focus_set()  # the arrow keys now switch between players
-            self.pages.focus("all")
-        return " Nobody used the cooldowns you picked, so the automatic choice is back." if reset else ""
 
     def selected_top(self):
         picked = self.pages.selection()
@@ -1002,7 +1049,7 @@ class App:
     def use_cooldowns(self, names):
         """Everyone's casts are already loaded, so changing the choice needs no new requests."""
         self.chosen = names
-        self.result.cooldowns = names or list(self.automatic)
+        self.whole.cooldowns = self.result.cooldowns = names or list(self.automatic)
         self.show_page(keep_place=True)
         self.refresh()
 
