@@ -24,9 +24,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # The oldest supported machines, so the apps also run on older systems.
+          # Mostly the oldest supported machines, so the apps also run on older systems. The exception is Apple
+          # silicon, where jobs for macos-15 kept waiting for a free machine.
           - { name: Windows, runner: windows-2022, file: WarcraftLogComparator-Windows.exe }
-          - { name: macOS Apple silicon, runner: macos-15, file: WarcraftLogComparator-macOS-AppleSilicon.zip }
+          - { name: macOS Apple silicon, runner: macos-26, file: WarcraftLogComparator-macOS-AppleSilicon.zip }
           - { name: macOS Intel, runner: macos-15-intel, file: WarcraftLogComparator-macOS-Intel.zip }
           - { name: Linux, runner: ubuntu-24.04, file: WarcraftLogComparator-Linux-x64.tar.gz }
     defaults:
