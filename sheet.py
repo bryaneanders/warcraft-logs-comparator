@@ -33,6 +33,7 @@ class Column:
     width: int = 0  # 0 takes whatever space is left
     align: str = "e"
     bar: bool = False  # draw the value as a bar left or right of zero
+    note: str = ""  # explains the column when pointing at its heading
 
 
 @dataclass
@@ -185,6 +186,11 @@ class Sheet(ttk.Frame):
             anchor, dx = ("se", -10) if x > self.width * self.scale * 0.7 else ("sw", 10)
             label = self.canvas.create_text(x + dx, y - 10, text=text, fill=TEXT, font=self.fonts["small"],
                                             anchor=anchor, tags="tip", state="disabled")
+            # Keep all of it in view: beside the pointer, or below it at the top of the window.
+            x0, y0, x1, y1 = self.canvas.bbox(label)
+            left, top = self.canvas.canvasx(0) + 12, self.canvas.canvasy(0) + 8
+            right = left + self.canvas.winfo_width() - 24
+            self.canvas.move(label, max(left - x0, min(0, right - x1)), y1 - y0 + 34 if y0 < top else 0)
             x0, y0, x1, y1 = self.canvas.bbox(label)
             self.canvas.create_rectangle(x0 - 8, y0 - 5, x1 + 8, y1 + 5, fill=WINDOW, outline=LINE, tags="tip",
                                          state="disabled")
@@ -210,6 +216,12 @@ class Sheet(ttk.Frame):
         mid = self.y + ROW / 2
         for i, col in enumerate(columns):
             put(i, col.title, mid, MUTED, "strong")
+            if col.note:
+                length = self.fonts["strong"].measure(col.title) / self.scale
+                start = edges[i] + 10 if col.align == "w" else edges[i] + widths[i] - 10 - length
+                self.canvas.create_line(start, mid + 9, start + length, mid + 9, fill=MUTED, dash=(2, 2))
+                self.tip(self.canvas.create_rectangle(edges[i], self.y, edges[i] + widths[i], self.y + ROW,
+                                                      fill="", outline=""), col.note)
         self.y += ROW
         self.canvas.create_line(left, self.y, right, self.y, fill=LINE)
 

@@ -2,9 +2,11 @@
 """Window for comparing a Warcraft Logs player with the top players of their spec."""
 
 import contextlib
+import json
 import queue
 import sys
 import threading
+import time
 import tkinter as tk
 import webbrowser
 from functools import partial
@@ -12,12 +14,16 @@ from statistics import median
 from tkinter import font, ttk
 
 import compare as c
+import history
 from search import SearchBox, search
 from sheet import (AHEAD, AHEAD_TEXT, BEHIND_TEXT, LINE, MUTED, STRIPE, SURFACE, TEXT, WINDOW, Cell, Column, Sheet,
                    display_scale, pick_family)
 
 ZOOMS = (0.5, 0.67, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3)
 ZOOM_FILE = c.user_folder("config") / "zoom.txt"
+LAYOUT_FILE = c.user_folder("config") / "layout.json"
+# The sidebar: its side of the window, its width at normal size and the share of its height the player list gets.
+LAYOUT = {"side": "left", "width": 304, "split": 0.5}
 METRICS = {"Automatic": None, "Damage (DPS)": "dps", "Healing (HPS)": "hps"}
 # The game's class colours, with the darkest ones lightened to stay readable on a dark background.
 CLASS_COLORS = {
@@ -199,8 +205,17 @@ def draw_report(sheet, result, top=None, find=""):
         rows.append([r.name, signed(r.gap, c.short(r.gap, True)),
                      (r.gap, f"{r.name}: {c.short(r.gap, True)} {unit}\n{c.explain(r, len(tops))}"),
                      c.short(r.my_rate), c.short(r.top_rate), per_minute, *why])
-    columns = [Column("Ability", 0, "w"), Column("Gap", 70), Column("", 120, "w", bar=True), Column("You", 68),
-               Column(them, 68), Column("Casts/min", 112), Column("From casts", 92), Column("From each cast", 118)]
+    theirs = "their" if solo else "the top players'"
+    columns = [
+        Column("Ability", 0, "w"),
+        Column("Gap", 70, note=f"Your {unit} from this ability minus {theirs}.\nMinus means you are behind."),
+        Column("", 120, "w", bar=True), Column("You", 68), Column(them, 68),
+        Column("Casts/min", 112, note="Casts each minute: yours, then theirs."),
+        Column("From casts", 92, note="The part of the gap from casting it more or less often.\n"
+                                      "Minus: you cast it less. Look for downtime or delayed uses."),
+        Column("From each cast", 118, note="The part of the gap from each cast doing more or less.\n"
+                                           "Minus: your casts did less. Gear, buffs, timing and\n"
+                                           "the number of targets all affect this.")]
     if sheet.width < 860:  # a narrow window keeps the split in the bar's tooltip only
         columns, rows = columns[:-2], [row[:-2] for row in rows]
     sheet.table(columns, rows)
@@ -422,12 +437,13 @@ class App:
         self.root = root
         self.results = queue.Queue()
         self.link = self.report = self.api = self.result = self.picker = self.key_dialog = None
+        self.open_file = None  # the history entry on show
         self.loaded_url = ""
         self.fights, self.players = [], []
         self.chosen = None  # cooldown names picked by hand
         self.busy = False
 
-        root.title("Top log comparator")
+        root.title("Warcraft Log Comparator")
         scale = display_scale(root)
         self.start_width = min(round(1280 * scale), root.winfo_screenwidth() - 40)
         root.geometry(f"{self.start_width}x"
@@ -502,9 +518,16 @@ class App:
         body = ttk.Frame(root, padding=(16, 0))
         body.pack(fill="both", expand=True)
         mac = sys.platform == "darwin"
-        side = ttk.Frame(body)
-        side.pack(side="left", fill="y", padx=(0, 12))
-        ttk.Label(side, text=f"Find an ability ({'⌘F' if mac else 'Ctrl+F'})").pack(anchor="w")
+        self.layout, self.dragging, self.placing, self.placed = self.saved_layout(), False, None, None
+        divider = dict(bg=LINE, bd=0, sashrelief="flat", sashpad=0, opaqueresize=True)
+        self.panes = tk.PanedWindow(body, orient="horizontal", **divider)
+        self.panes.pack(fill="both", expand=True)
+        self.side = side = ttk.Frame(self.panes)
+        top = ttk.Frame(side)
+        top.pack(fill="x")
+        self.move_button = ttk.Button(top, command=self.move_sidebar)
+        self.move_button.pack(side="right", padx=(6, 0))
+        ttk.Label(top, text=f"Find an ability ({'⌘F' if mac else 'Ctrl+F'})").pack(side="left")
         self.find = tk.StringVar()
         self.find_box = ttk.Entry(side, textvariable=self.find)
         self.find_box.pack(fill="x", pady=(6, 12))
@@ -512,14 +535,37 @@ class App:
         self.find_box.bind("<Control-a>", self.select_all)
         self.find.trace_add("write", lambda *a: self.show_page())
         root.bind("<Command-f>" if mac else "<Control-f>", self.focus_find)
-        self.pages = ttk.Treeview(side, columns=("rate",), selectmode="browse")
+        self.lists = tk.PanedWindow(side, orient="vertical", **divider)
+        self.lists.pack(fill="both", expand=True)
+        self.pages = ttk.Treeview(self.lists, columns=("rate",), selectmode="browse", height=2)
         self.pages.heading("#0", text="Compare with", anchor="w")
-        self.pages.column("#0", width=170, stretch=True)
+        self.pages.column("#0", width=220, stretch=True)
         self.pages.column("rate", width=80, anchor="e", stretch=False)
-        self.pages.pack(fill="both", expand=True)
         self.pages.bind("<<TreeviewSelect>>", lambda e: self.show_page())
-        self.sheet = Sheet(body, family, scale)
-        self.sheet.pack(side="left", fill="both", expand=True)
+        below = ttk.Frame(self.lists)
+        past = ttk.Frame(below)
+        past.pack(fill="x", pady=(0, 6))
+        ttk.Label(past, text="History").pack(side="left")
+        self.remove_button = ttk.Button(past, text="Remove", command=self.remove_saved)
+        self.remove_button.pack(side="right")
+        self.past = ttk.Treeview(below, columns=("fight", "rate"), selectmode="browse", height=2)
+        for column, text, width, anchor in (("#0", "Player", 100, "w"), ("fight", "Fight", 130, "w"),
+                                            ("rate", "DPS/HPS", 70, "e")):
+            self.past.heading(column, text=text, anchor=anchor)
+            self.past.column(column, width=width, anchor=anchor, stretch=column == "fight")
+        self.past.pack(fill="both", expand=True)
+        self.past.bind("<<TreeviewSelect>>", lambda e: self.open_saved())
+        self.past.bind("<Delete>", lambda e: self.remove_saved())
+        self.past.bind("<BackSpace>", lambda e: self.remove_saved())
+        for part in (self.pages, below):
+            self.lists.add(part, stretch="always")
+        self.sheet = Sheet(self.panes, family, scale)
+        self.arrange()
+        for divided in (self.panes, self.lists):
+            divided.bind("<Configure>", lambda e: self.place_soon())
+            divided.bind("<Button-1>", lambda e: setattr(self, "dragging", True))
+            divided.bind("<ButtonRelease-1>", lambda e: self.divider_moved())
+            divided.bind("<Double-Button-1>", self.reset_divider)
         self.sheet.show(self.draw_empty)
         self.bind_zoom("Command" if mac else "Control")
         self.set_zoom(self.saved_zoom(), save=False)
@@ -527,6 +573,7 @@ class App:
 
         self.url.trace_add("write", lambda *a: self.refresh())
         self.say("")
+        self.list_saved()
         self.refresh()
         self.url_box.focus()
 
@@ -598,10 +645,84 @@ class App:
     def set_controls(self, scale):
         self.controls = scale
         resize(self.root, scale)
+        for divided in (self.panes, self.lists):
+            divided.configure(sashwidth=max(5, round(6 * scale)))
+        self.place_dividers()
         self.root.update_idletasks()
         for box in (self.fight_box, self.player_box):
             if box.is_open:
                 box.open(box.last_text)  # put the open list back under its box
+
+    def saved_layout(self):
+        layout = dict(LAYOUT)
+        with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+            saved = json.loads(LAYOUT_FILE.read_text("utf-8"))
+            if saved["side"] in ("left", "right") and 100 <= saved["width"] <= 2000 and 0 < saved["split"] < 1:
+                layout = {name: saved[name] for name in LAYOUT}
+        return layout
+
+    def save_layout(self):
+        with contextlib.suppress(OSError):  # only a preference, so carry on without it
+            LAYOUT_FILE.parent.mkdir(parents=True, exist_ok=True)
+            LAYOUT_FILE.write_text(json.dumps(self.layout), "utf-8")
+
+    def arrange(self):
+        """Put the sidebar on its side of the report."""
+        for part in self.panes.panes():
+            self.panes.forget(part)
+        left = self.layout["side"] == "left"
+        for part in (self.side, self.sheet) if left else (self.sheet, self.side):
+            self.panes.add(part, stretch="never" if part is self.side else "always")
+        self.move_button.configure(text="Move →" if left else "← Move")
+        self.place_dividers()
+
+    def move_sidebar(self):
+        self.layout["side"] = "right" if self.layout["side"] == "left" else "left"
+        self.arrange()
+        self.save_layout()
+
+    def place_soon(self):
+        """Once the window has settled, as Tk shares out the new space itself first."""
+        # Macs also report changes when the size is the same. Answering those would go on forever.
+        if not self.placing and self.placed != (self.panes.winfo_width(), self.lists.winfo_height()):
+            self.placing = self.root.after(10, self.place_dividers)
+
+    def place_dividers(self):
+        """Apply the chosen sizes, leaving room for the report and for both lists."""
+        if self.placing:
+            self.root.after_cancel(self.placing)
+            self.placing = None
+        if self.dragging:
+            return
+        scale = self.controls or self.display
+        room, height = self.placed = self.panes.winfo_width(), self.lists.winfo_height()
+        if room > 1:
+            least = min(round(150 * scale), room // 2)
+            width = min(max(round(self.layout["width"] * scale), least), room // 2)
+            gap = self.panes.cget("sashwidth")
+            # The smallest sizes also stop the divider while it's being dragged.
+            self.panes.paneconfigure(self.side, width=width, minsize=least)
+            self.panes.paneconfigure(self.sheet, width=room - width - gap, minsize=room // 2 - gap)
+        if height > 1:
+            least = min(round(85 * scale), height // 2)
+            self.lists.sash_place(0, 0, min(max(round(height * self.layout["split"]), least), height - least))
+
+    def divider_moved(self):
+        """Remember where the dividers were dropped."""
+        self.dragging = False
+        self.root.update_idletasks()
+        self.layout["width"] = round(self.side.winfo_width() / self.controls)
+        self.layout["split"] = round(min(max(self.lists.sash_coord(0)[1] / self.lists.winfo_height(), 0.15), 0.8), 3)
+        self.place_dividers()
+        self.save_layout()
+
+    def reset_divider(self, event):
+        self.dragging = False
+        name = "width" if event.widget is self.panes else "split"
+        self.layout[name] = LAYOUT[name]
+        self.place_dividers()
+        self.save_layout()
+        return "break"
 
     def focus_find(self, event):
         self.find_box.focus()
@@ -670,6 +791,7 @@ class App:
         self.cooldown_button.configure(
             text=f"Cooldowns: {len(self.chosen)} picked" if self.chosen else "Cooldowns: automatic")
         self.copy_button.state(["!disabled" if self.result else "disabled"])
+        self.remove_button.state(["!disabled" if self.past.selection() else "disabled"])
 
     def show_players(self, source=None, move_on=False):
         fight = self.fights[self.fight_box.current()]
@@ -753,7 +875,12 @@ class App:
             return
         wanted = next((i for i, f in enumerate(self.fights) if str(f["id"]) == self.link.fight), len(self.fights) - 1)
         self.fight_box.current(wanted)
-        self.show_players(self.link.source, move_on=True)
+        self.show_players(self.link.source)
+        if self.link.fight != "last" and self.link.fight != str(self.fights[wanted]["id"]):
+            self.fight_box.focus()  # the link didn't say which fight, so the last one is only a guess
+            self.say("Report loaded. Pick the fight, or press Enter to use the last one.")
+            return
+        self.move_on()
         self.say("Report loaded. " + ("Press Enter to compare." if self.player_box.current() >= 0 else
                                       "Type to find a player by name, class or spec."))
 
@@ -767,11 +894,70 @@ class App:
         metric, timing = METRICS[self.metric.get()], self.timing.get()
         self.say(f"Loading {player['name']}...")
         self.start(lambda: c.build_comparison(api, link, fight, player, int(top), metric, timing=timing,
-                                              log=lambda text: self.results.put(("progress", text))), self.show)
+                                              log=lambda text: self.results.put(("progress", text))), self.finished)
 
     # --------------------------------------------------------- report
 
+    def finished(self, result):
+        try:
+            self.open_file, problem = history.save(result), ""
+        except OSError as e:
+            self.open_file, problem = None, f" It couldn't be added to the history ({e.strerror})."
+        reset = self.show(result)
+        self.list_saved()
+        left = f" {self.api.remaining} requests left." if self.api.remaining is not None else ""
+        count = len(result.tops)
+        self.say(f"Compared {result.me.name} with {count} top player{'' if count == 1 else 's'}.{left}{reset}{problem}")
+
+    def list_saved(self):
+        """Fill the history list, with the one on show selected."""
+        self.saved = {str(e.file): e for e in history.entries()}
+        self.past.delete(*self.past.get_children())
+        for file, e in self.saved.items():
+            self.past.insert("", "end", iid=file, text=e.player, values=(e.fight, c.short(e.rate)))
+        if str(self.open_file) in self.saved:
+            self.past.selection_set(str(self.open_file))
+            self.past.focus(str(self.open_file))
+            self.past.see(str(self.open_file))
+
+    def open_saved(self):
+        self.refresh()
+        file = next(iter(self.past.selection()), None)
+        if not file or file == str(self.open_file):
+            return
+        entry = self.saved[file]
+        try:
+            result = history.load(entry.file)
+        except c.UserError as e:
+            self.say(str(e), error=True)
+            return
+        if self.picker:
+            self.picker.destroy()  # it belongs to the comparison that was open
+        self.open_file = entry.file
+        reset = self.show(result)
+        self.refresh()
+        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(entry.saved))
+        self.say(f"{entry.player} on {entry.fight}, compared {when}.{reset}")
+
+    def remove_saved(self):
+        """Take the selected comparison out of the history. Its page stays open until another is chosen."""
+        file = next(iter(self.past.selection()), None)
+        if not file:
+            return
+        entry = self.saved[file]
+        try:
+            history.delete(entry.file)
+        except c.UserError as e:
+            self.say(str(e), error=True)
+            return
+        if file == str(self.open_file):
+            self.open_file = None
+        self.list_saved()
+        self.refresh()
+        self.say(f"Removed {entry.player} on {entry.fight} from the history.")
+
     def show(self, result):
+        """Put a comparison on the page. Returns what to tell the user if their picked cooldowns were dropped."""
         self.result = result
         self.automatic = list(result.cooldowns)
         reset = False
@@ -796,10 +982,7 @@ class App:
         if self.root.focus_get() in (self.compare_button, self.root, None):
             self.pages.focus_set()  # the arrow keys now switch between players
             self.pages.focus("all")
-        left = f" {self.api.remaining} requests left." if self.api.remaining is not None else ""
-        back = " Nobody used the cooldowns you picked, so the automatic choice is back." if reset else ""
-        count = len(result.tops)
-        self.say(f"Compared {result.me.name} with {count} top player{'' if count == 1 else 's'}.{left}{back}")
+        return " Nobody used the cooldowns you picked, so the automatic choice is back." if reset else ""
 
     def selected_top(self):
         picked = self.pages.selection()
@@ -844,6 +1027,7 @@ def main():
         import ctypes
         with contextlib.suppress(AttributeError, OSError):
             ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    c.move_old_files()
     if "--check" in sys.argv:
         try:
             code = check()

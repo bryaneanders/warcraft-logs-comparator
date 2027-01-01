@@ -46,7 +46,7 @@ NOT_THROUGHPUT = {name.strip() for name in """
 DIFFICULTIES = {1: "LFR", 3: "Normal", 4: "Heroic", 5: "Mythic"}
 
 
-def user_folder(kind):
+def user_folder(kind, app="warcraft-logs-comparator"):
     """Where this system keeps an app's "config" or "cache" files for the current user."""
     home = Path.home()
     if sys.platform == "win32":
@@ -55,8 +55,22 @@ def user_folder(kind):
         base = home / "Library" / ("Caches" if kind == "cache" else "Application Support")
     else:
         base = Path(os.environ.get(f"XDG_{kind.upper()}_HOME") or home / f".{kind}")
-    folder = base / "top-log-comparator"
-    return folder / kind if sys.platform == "win32" else folder
+    return base / app / kind if sys.platform == "win32" else base / app
+
+
+def move_old_files():
+    """Bring over the key, history and cache from the folders used when the app was called Top Log Comparator."""
+    for kind in ("config", "cache"):
+        old, new = user_folder(kind, "top-log-comparator"), user_folder(kind)
+        for file in [f for f in old.rglob("*") if f.is_file()]:
+            target = new / file.relative_to(old)
+            with contextlib.suppress(OSError):  # anything that can't be moved stays where it is
+                if not target.exists() or target.stat().st_mtime < file.stat().st_mtime:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    file.replace(target)
+        for folder in [*sorted((f for f in old.rglob("*") if f.is_dir()), reverse=True), old]:
+            with contextlib.suppress(OSError):  # only empty folders can be removed
+                folder.rmdir()
 
 
 CACHE = user_folder("cache")
@@ -173,7 +187,7 @@ class Api:
     def _fetch(self, path, params):
         # The key is part of the URL, so never put the URL in an error message.
         url = API + urllib.parse.quote(path, safe="/:") + "?" + urllib.parse.urlencode({**params, "api_key": self.key})
-        request = urllib.request.Request(url, headers={"User-Agent": "top-log-comparator/1.0"})
+        request = urllib.request.Request(url, headers={"User-Agent": "warcraft-log-comparator/1.0"})
         try:
             with urllib.request.urlopen(request, timeout=60, context=self.context) as response:
                 self.remaining = response.headers.get("X-RateLimit-Remaining", self.remaining)
@@ -786,6 +800,7 @@ class Comparison:
     spec: str = ""
     cls: str = ""
     fight: str = ""
+    key: str = ""  # the same for every comparison of this fight, player and measure
 
     def page(self, top=None, limit=20):
         """The report as text: against everyone, or against one top player."""
@@ -837,7 +852,8 @@ def build_comparison(api, link, fight, player, top=10, metric=None, spec=None, t
              f"{'' if fight.get('kill') else ', WIPE compared with kills'})")
     return Comparison(me, tops, skipped, metric, title, timing,
                       pick_cooldowns(cooldowns, me, tops) if timing else [], spec_row["name"], class_row["name"],
-                      title.split(": ", 1)[1])
+                      title.split(": ", 1)[1],
+                      f"{link.code}-{fight['id']}-{player['id']}-{metric}".replace(":", "_"))
 
 
 def run(args):
@@ -873,8 +889,10 @@ def main():
     parser.add_argument("--metric", choices=("dps", "hps"), help="default: hps for healers, otherwise from the link")
     parser.add_argument("--spec", help="override the detected spec, e.g. Frost")
     parser.add_argument("--limit", type=positive, default=20, help="abilities to show (default 20)")
+    args = parser.parse_args()
+    move_old_files()
     try:
-        run(parser.parse_args())
+        run(args)
     except UserError as e:
         sys.exit(f"Error: {e}")
     except KeyboardInterrupt:

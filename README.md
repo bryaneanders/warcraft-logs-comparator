@@ -1,4 +1,4 @@
-# warcraft-logs-comparator
+# Warcraft Log Comparator
 
 Compare a character's performance on a fight with the top players of their spec: which abilities cost the most DPS or
 HPS, how often each was cast, and when the major cooldowns were used.
@@ -28,7 +28,7 @@ the **v1 client key**. It's saved on your computer only. Use the **API key** but
 ## Using the window
 
 Paste a report link or just its ID (the 16 characters after `/reports/`), load it, pick the fight and player, then compare. Enter does each step for you: paste, Enter, type
-part of the player's name, Enter, Enter. The list on the left switches between all top players together and each one
+part of the player's name, Enter, Enter. With only an ID, you choose the fight first. The list on the left switches between all top players together and each one
 alone. Point at a bar or a timeline dot for details.
 
 Every search box ignores case, accents and punctuation, takes words in any order ("hunter mark", "mythic kill") and
@@ -41,6 +41,10 @@ forgives missing letters.
   window. Past the point where the buttons fill its width, only the report keeps growing. The size is remembered
 - **Cooldowns** lets you tick which abilities to compare, without using more requests. Enter ticks the highlighted
   ability, and compares when nothing is highlighted
+- **History** keeps every comparison you make, on your computer only. Choose one to open it again without using
+  requests, and **Remove** or the Delete key takes it out. Repeating the same fight, player and measure updates its entry
+- **Sidebar**: drag its edge to change its width, or the line between its two lists to share the height. Double-click
+  either to undo that. **Move** puts it on the other side. The layout is remembered
 - **Copy as text** copies the open page
 
 ## Running from source
@@ -57,7 +61,7 @@ such as `--top`, `--each`, `--timing` and `--cooldowns`.
 ## Reading the report
 
 - **Gap**: your DPS or HPS from that ability minus the top players' median. Minus means you are behind.
-- **From casts / from each cast**: how much of the gap comes from casting it more or less often, and how much from each
+- **From casts / from each cast** (point at a heading with a dotted line for a short explanation): how much of the gap comes from casting it more or less often, and how much from each
   cast doing more or less. Gear, kill time, strategy and external buffs affect these too.
 - **Cooldown timing**: each of your uses is matched to the nearest sensible top use, so one skipped use doesn't make the
   rest look late. Within 3 seconds counts as on time. Warcraft Logs doesn't say what a major cooldown is, so the app picks

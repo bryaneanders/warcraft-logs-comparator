@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 import compare as c
+import history
 import gui
 from search import search
 
@@ -47,6 +48,12 @@ class Gui(unittest.TestCase):
         zoom = mock.patch.object(gui, "ZOOM_FILE", Path(folder.name) / "zoom.txt")
         zoom.start()
         self.addCleanup(zoom.stop)
+        layout = mock.patch.object(gui, "LAYOUT_FILE", Path(folder.name) / "layout.json")
+        layout.start()
+        self.addCleanup(layout.stop)
+        past = mock.patch.object(history, "FOLDER", Path(folder.name) / "history")
+        past.start()
+        self.addCleanup(past.stop)
         self.addCleanup(self.root.destroy)
         self.app = gui.App(self.root)
 
@@ -97,6 +104,17 @@ class Gui(unittest.TestCase):
         self.assertEqual(self.app.fight_box.current(), len(self.app.fights) - 1)
         self.assertEqual(self.app.player_box.get(), "")
 
+    def test_focus_after_loading_is_the_first_open_choice(self):
+        app = self.app
+        for link, expected in ((LINK.split("?")[0], "fight"), (LINK.replace("fight=2", "fight=99"), "fight"),
+                               (LINK.replace("&source=7", ""), "player"), (LINK, "compare")):
+            with mock.patch.object(app.fight_box, "focus") as fight, \
+                    mock.patch.object(app.player_box, "focus") as player, \
+                    mock.patch.object(app.compare_button, "focus") as compare:
+                self.load(link)
+            called = [n for n, m in (("fight", fight), ("player", player), ("compare", compare)) if m.called]
+            self.assertEqual(called, [expected], link)
+
     def test_bad_link_shows_error_and_recovers(self):
         self.load("https://example.com")
         self.assertIn("isn't a Warcraft Logs report link", self.status())
@@ -112,7 +130,7 @@ class Gui(unittest.TestCase):
     def result(self, **more):
         tops = [performance("Ann", 120000, 1), performance("Bob", 90000, 4)]
         return c.Comparison(performance("Zed", 60000), tops, 0, "dps", "Title", bool(more), [], "Survival", "Hunter",
-                            "Boss")
+                            "Boss", "code-2-7-dps")
 
     def timed_result(self, *names):
         result = self.result(timing=True)
@@ -141,6 +159,92 @@ class Gui(unittest.TestCase):
         self.app.pages.selection_set("1")
         self.root.update()
         self.assertIn("Compared with Bob, ranked 4", self.drawn())
+
+    def past(self):
+        return [(self.app.past.item(i, "text"), self.app.past.item(i, "values")[0])
+                for i in self.app.past.get_children()]
+
+    def open_past(self, row):
+        self.app.past.selection_set(self.app.past.get_children()[row])
+        self.app.open_saved()  # hidden windows on a Mac don't send the selection event
+        self.root.update()
+
+    def test_sidebar_moves_and_is_remembered(self):
+        app = self.app
+        order = lambda: [str(p) for p in app.panes.panes()]
+        self.assertEqual(order(), [str(app.side), str(app.sheet)])
+        app.move_button.invoke()
+        self.assertEqual(order(), [str(app.sheet), str(app.side)])
+        self.assertEqual(app.saved_layout()["side"], "right")
+        app.move_button.invoke()
+        self.assertEqual(order(), [str(app.side), str(app.sheet)])
+
+    def test_dividers_are_left_alone_when_the_size_is_the_same(self):
+        app = self.app
+        app.place_dividers()
+        app.place_soon()
+        self.assertIsNone(app.placing)
+        app.placed = (1, 2)
+        app.place_soon()
+        self.assertIsNotNone(app.placing)
+
+    def test_damaged_layout_is_ignored(self):
+        for text in ("", "[]", '{"side": "up", "width": 300, "split": 0.5}', '{"side": "left", "width": "x"}'):
+            gui.LAYOUT_FILE.write_text(text)
+            self.assertEqual(self.app.saved_layout(), gui.LAYOUT)
+
+    def test_headings_explain_themselves_inside_the_window(self):
+        sheet = self.app.sheet
+        sheet.show(lambda s: s.table([gui.Column("A", 100), gui.Column("B", 90, note="A long explanation " * 4)], []))
+        canvas = sheet.canvas
+        shown = []
+        with mock.patch.object(canvas, "tag_bind", side_effect=lambda item, event, call: shown.append((event, call))):
+            sheet.redraw()
+        for x, y in ((5, 5), (canvas.winfo_width() - 5, 300)):
+            dict(shown)["<Enter>"](mock.Mock(x=x, y=y))
+            self.assertIn("A long explanation " * 4, self.drawn())
+            if canvas.winfo_width() > 500:
+                x0, y0, x1, _ = canvas.bbox("tip")
+                self.assertTrue(x0 >= 0 and y0 >= 0 and x1 <= canvas.winfo_width())
+        dict(shown)["<Leave>"](None)
+        self.assertEqual(canvas.find_withtag("tip"), ())
+
+    def test_history_keeps_fights_and_players_and_opens_them(self):
+        self.load()
+        for name, fight, key in (("Zed", "Boss 2", "a"), ("Zed", "Boss 3", "b"), ("Amy", "Boss 2", "c")):
+            result = self.result()
+            result.me, result.fight, result.key = performance(name, 60000), fight, key
+            self.compare(result)
+            time.sleep(0.01)
+        self.assertEqual(self.past(), [("Amy", "Boss 2"), ("Zed", "Boss 3"), ("Zed", "Boss 2")])
+        with mock.patch.object(c, "build_comparison") as build:
+            self.open_past(1)
+        build.assert_not_called()
+        self.assertIn("Zed", self.drawn())
+        self.assertIn("Survival Hunter on Boss 3", self.drawn())
+        self.assertIn("Zed on Boss 3, compared 20", self.status())
+
+    def test_history_updates_a_repeated_comparison(self):
+        self.load()
+        for _ in range(2):
+            self.compare(self.result())
+        self.assertEqual(len(self.past()), 1)
+
+    def test_history_remove(self):
+        self.load()
+        self.compare(self.result())
+        self.app.remove_saved()
+        self.assertEqual(self.past(), [])
+        self.assertEqual(history.entries(), [])
+        self.assertIn("Zed", self.drawn())  # the open page stays
+        self.assertTrue(self.app.remove_button.instate(["disabled"]))
+
+    def test_history_problem_does_not_lose_the_comparison(self):
+        self.load()
+        with mock.patch.object(history, "save", side_effect=PermissionError(13, "Permission denied")):
+            self.compare(self.result())
+        self.assertIn("Zed", self.drawn())
+        self.assertIn("couldn't be added to the history (Permission denied)", self.status())
 
     def test_picked_cooldowns_are_used_kept_and_undone(self):
         self.load()
