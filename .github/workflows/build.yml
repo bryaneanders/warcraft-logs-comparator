@@ -25,10 +25,10 @@ jobs:
       matrix:
         include:
           # The oldest supported machines, so the apps also run on older systems.
-          - { name: Windows, runner: windows-2022, file: TopLogComparator-Windows.exe }
-          - { name: macOS Apple silicon, runner: macos-15, file: TopLogComparator-macOS-AppleSilicon.zip }
-          - { name: macOS Intel, runner: macos-15-intel, file: TopLogComparator-macOS-Intel.zip }
-          - { name: Linux, runner: ubuntu-24.04, file: TopLogComparator-Linux-x64.tar.gz }
+          - { name: Windows, runner: windows-2022, file: WarcraftLogComparator-Windows.exe }
+          - { name: macOS Apple silicon, runner: macos-15, file: WarcraftLogComparator-macOS-AppleSilicon.zip }
+          - { name: macOS Intel, runner: macos-15-intel, file: WarcraftLogComparator-macOS-Intel.zip }
+          - { name: Linux, runner: ubuntu-24.04, file: WarcraftLogComparator-Linux-x64.tar.gz }
     defaults:
       run:
         shell: bash
@@ -54,7 +54,7 @@ jobs:
 
       - name: Build
         run: |
-          options=(--noconfirm --clean --windowed --name TopLogComparator --hidden-import certifi)
+          options=(--noconfirm --clean --windowed --name WarcraftLogComparator --hidden-import certifi)
           if [ "$RUNNER_OS" = macOS ]; then
             options+=(--osx-bundle-identifier io.github.bryaneanders.toplogcomparator)
           else
@@ -66,9 +66,9 @@ jobs:
         timeout-minutes: 3
         run: |
           case "$RUNNER_OS" in
-            Windows) dist/TopLogComparator.exe --check ;;
-            macOS)   dist/TopLogComparator.app/Contents/MacOS/TopLogComparator --check ;;
-            Linux)   xvfb-run -a dist/TopLogComparator --check ;;
+            Windows) dist/WarcraftLogComparator.exe --check ;;
+            macOS)   dist/WarcraftLogComparator.app/Contents/MacOS/WarcraftLogComparator --check ;;
+            Linux)   xvfb-run -a dist/WarcraftLogComparator --check ;;
           esac
 
       - name: Package
@@ -77,9 +77,9 @@ jobs:
         run: |
           mkdir out
           case "$RUNNER_OS" in
-            Windows) mv dist/TopLogComparator.exe "out/$FILE" ;;
-            macOS)   ditto -c -k --keepParent dist/TopLogComparator.app "out/$FILE" ;;
-            Linux)   tar -C dist -czf "out/$FILE" TopLogComparator ;;
+            Windows) mv dist/WarcraftLogComparator.exe "out/$FILE" ;;
+            macOS)   ditto -c -k --keepParent dist/WarcraftLogComparator.app "out/$FILE" ;;
+            Linux)   tar -C dist -czf "out/$FILE" WarcraftLogComparator ;;
           esac
 
       - uses: actions/upload-artifact@v7

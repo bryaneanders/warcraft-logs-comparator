@@ -11,10 +11,10 @@ install.
 
 | System | File | First start |
 | --- | --- | --- |
-| Windows 10 or newer | `TopLogComparator-Windows.exe` | Double-click it. If Windows says it protected your PC, choose **More info**, then **Run anyway**. |
-| Mac with Apple silicon | `TopLogComparator-macOS-AppleSilicon.zip` | Unzip and open the app. macOS will block it the first time: go to **System Settings > Privacy & Security** and choose **Open Anyway**. |
-| Mac with Intel | `TopLogComparator-macOS-Intel.zip` | Same as above. |
-| Linux, 64-bit (Ubuntu 24.04 or similar, and newer) | `TopLogComparator-Linux-x64.tar.gz` | `tar -xzf TopLogComparator-Linux-x64.tar.gz`, then `./TopLogComparator` |
+| Windows 10 or newer | `WarcraftLogComparator-Windows.exe` | Double-click it. If Windows says it protected your PC, choose **More info**, then **Run anyway**. |
+| Mac with Apple silicon | `WarcraftLogComparator-macOS-AppleSilicon.zip` | Unzip and open the app. macOS will block it the first time: go to **System Settings > Privacy & Security** and choose **Open Anyway**. |
+| Mac with Intel | `WarcraftLogComparator-macOS-Intel.zip` | Same as above. |
+| Linux, 64-bit (Ubuntu 24.04 or similar, and newer) | `WarcraftLogComparator-Linux-x64.tar.gz` | `tar -xzf WarcraftLogComparator-Linux-x64.tar.gz`, then `./WarcraftLogComparator` |
 
 The warnings appear because the apps aren't signed with a paid developer certificate. `SHA256SUMS.txt` in each release
 lets you check your download.
@@ -69,7 +69,7 @@ kept on your computer, so repeating it uses only a few.
 
     python3 -m unittest
     pip install -r requirements-build.txt
-    pyinstaller --windowed --onefile --name TopLogComparator --hidden-import certifi gui.py
+    pyinstaller --windowed --onefile --name WarcraftLogComparator --hidden-import certifi gui.py
 
 GitHub tests and builds every push to `main` and every pull request; the apps are attached to each run under **Artifacts**. To publish a
 release, push a version tag:
