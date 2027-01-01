@@ -12,8 +12,7 @@ install.
 | System | File | First start |
 | --- | --- | --- |
 | Windows 10 or newer | `WarcraftLogComparator-Windows.exe` | Double-click it. If Windows says it protected your PC, choose **More info**, then **Run anyway**. |
-| Mac with Apple silicon | `WarcraftLogComparator-macOS-AppleSilicon.zip` | Unzip and open the app. macOS will block it the first time: go to **System Settings > Privacy & Security** and choose **Open Anyway**. |
-| Mac with Intel | `WarcraftLogComparator-macOS-Intel.zip` | Same as above. |
+| Mac (Apple silicon or Intel) | `WarcraftLogComparator-macOS.zip` | Unzip and open the app. macOS will block it the first time: go to **System Settings > Privacy & Security** and choose **Open Anyway**. |
 | Linux, 64-bit (Ubuntu 24.04 or similar, and newer) | `WarcraftLogComparator-Linux-x64.tar.gz` | `tar -xzf WarcraftLogComparator-Linux-x64.tar.gz`, then `./WarcraftLogComparator` |
 
 The warnings appear because the apps aren't signed with a paid developer certificate. `SHA256SUMS.txt` in each release
@@ -79,8 +78,9 @@ kept on your computer, so repeating it uses only a few.
     pip install -r requirements-build.txt
     pyinstaller --windowed --onefile --name WarcraftLogComparator --hidden-import certifi gui.py
 
-GitHub tests and builds every push to `main` and every pull request; the apps are attached to each run under **Artifacts**. To publish a
-release, push a version tag:
+GitHub tests and builds every push to `main` and every pull request; the apps are attached to each run under **Artifacts**. One Mac
+app covers Apple silicon and Intel. It's built on Intel, then opened on Apple silicon as a separate check that releases
+don't wait for, so see that it passed on `main` first. To publish a release, push a version tag:
 
     git tag v1.0.0
     git push origin v1.0.0
