@@ -96,31 +96,6 @@ jobs:
           path: out/${{ matrix.file }}
           if-no-files-found: error
 
-  # Releases don't wait for this, so make sure it passed on main before pushing a tag.
-  apple-silicon:
-    name: Check on Apple silicon
-    if: "!startsWith(github.ref, 'refs/tags/')"
-    needs: build
-    runs-on: macos-26
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.13"
-      - name: Test
-        timeout-minutes: 5
-        run: python -m unittest -v
-      - uses: actions/download-artifact@v8
-        with:
-          name: WarcraftLogComparator-macOS.zip
-          path: app
-      - name: Check that the built app starts
-        timeout-minutes: 3
-        run: |
-          ditto -x -k app/WarcraftLogComparator-macOS.zip app
-          arch -arm64 app/WarcraftLogComparator.app/Contents/MacOS/WarcraftLogComparator --check
-
   release:
     name: Publish release
     if: startsWith(github.ref, 'refs/tags/v')

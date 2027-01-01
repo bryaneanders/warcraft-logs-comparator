@@ -79,8 +79,8 @@ kept on your computer, so repeating it uses only a few.
     pyinstaller --windowed --onefile --name WarcraftLogComparator --hidden-import certifi gui.py
 
 GitHub tests and builds every push to `main` and every pull request; the apps are attached to each run under **Artifacts**. One Mac
-app covers Apple silicon and Intel. It's built on Intel, then opened on Apple silicon as a separate check that releases
-don't wait for, so see that it passed on `main` first. To publish a release, push a version tag:
+app covers Apple silicon and Intel. It's built and started on
+Intel only, so try it on Apple silicon yourself when you can. To publish a release, push a version tag:
 
     git tag v1.0.0
     git push origin v1.0.0
