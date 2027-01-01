@@ -1,0 +1,626 @@
+#!/usr/bin/env python3
+"""Window for comparing a Warcraft Logs player with the top players of their spec."""
+
+import queue
+import threading
+import tkinter as tk
+import webbrowser
+from statistics import median
+from tkinter import font, ttk
+
+import compare as c
+from search import SearchBox, search
+from sheet import (AHEAD, AHEAD_TEXT, BEHIND_TEXT, LINE, MUTED, STRIPE, SURFACE, TEXT, WINDOW, Cell, Column, Sheet,
+                   pick_family)
+
+METRICS = {"Automatic": None, "Damage (DPS)": "dps", "Healing (HPS)": "hps"}
+# The game's class colours, with the darkest ones lightened to stay readable on a dark background.
+CLASS_COLORS = {
+    "Death Knight": "#e8566b", "Demon Hunter": "#c774e8", "Druid": "#ff7c0a", "Evoker": "#4db39a",
+    "Hunter": "#aad372", "Mage": "#3fc7eb", "Monk": "#00ff98", "Paladin": "#f48cba", "Priest": "#ffffff",
+    "Rogue": "#fff468", "Shaman": "#4a9df5", "Warlock": "#9c9df2", "Warrior": "#c69b6d",
+}
+
+
+def fight_label(f):
+    difficulty = c.DIFFICULTIES.get(f.get("difficulty"), "")
+    length = c.clock((f["end_time"] - f["start_time"]) / 1000)
+    return f"{f['id']}: {f.get('name', '?')} {difficulty} ({'kill' if f.get('kill') else 'wipe'}, {length})"
+
+
+def player_label(p):
+    return f"{p['name']} ({(p.get('icon') or p['type']).replace('-', ', ')})"
+
+
+def signed(value, text):
+    return Cell(text, BEHIND_TEXT if value < 0 else AHEAD_TEXT if value > 0 else TEXT)
+
+
+def apply_theme(root, family):
+    for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont"):
+        font.nametofont(name).configure(family=family, size=10)
+    root.configure(bg=WINDOW)
+    root.option_add("*TCombobox*Listbox.background", SURFACE)
+    root.option_add("*TCombobox*Listbox.foreground", TEXT)
+    root.option_add("*TCombobox*Listbox.selectBackground", AHEAD)
+    root.option_add("*TCombobox*Listbox.selectForeground", "#ffffff")
+    style = ttk.Style(root)
+    style.theme_use("clam")
+    style.configure(".", background=WINDOW, foreground=TEXT, fieldbackground=SURFACE, bordercolor=LINE,
+                    lightcolor=LINE, darkcolor=LINE, troughcolor=WINDOW, insertcolor=TEXT, arrowcolor=TEXT,
+                    selectbackground=AHEAD, selectforeground="#ffffff", focuscolor=AHEAD_TEXT)
+    style.configure("Muted.TLabel", foreground=MUTED)
+    for box in ("TEntry", "TCombobox", "TSpinbox"):
+        style.configure(box, padding=6, lightcolor=SURFACE, darkcolor=SURFACE)
+        style.map(box, bordercolor=[("focus", AHEAD_TEXT)], foreground=[("disabled", MUTED)],
+                  fieldbackground=[("disabled", WINDOW), ("readonly", SURFACE)],
+                  background=[("disabled", WINDOW), ("readonly", SURFACE)],
+                  lightcolor=[("focus", AHEAD_TEXT)], darkcolor=[("focus", AHEAD_TEXT)])
+    style.configure("TButton", background=STRIPE, padding=(14, 7), relief="raised", bordercolor=WINDOW,
+                    lightcolor=STRIPE, darkcolor=STRIPE, focuscolor=STRIPE)
+    # Buttons normally react to Space only. The focused one gets a bright edge, so it's clear what Enter will press.
+    for key in ("<Return>", "<KP_Enter>"):
+        root.bind_class("TButton", key, lambda e: e.widget.invoke())
+        root.bind_class("TCheckbutton", key, lambda e: e.widget.invoke())
+    style.map("TButton", bordercolor=[("focus", TEXT)],
+              lightcolor=[("focus", TEXT), ("disabled", WINDOW)], darkcolor=[("focus", TEXT), ("disabled", WINDOW)],
+              background=[("disabled", WINDOW), ("active", LINE)], foreground=[("disabled", "#6d7588")])
+    style.configure("Main.TButton", background="#2a6fc4", foreground="#ffffff", lightcolor="#2a6fc4",
+                    darkcolor="#2a6fc4", focuscolor="#2a6fc4")
+    style.map("Main.TButton", background=[("disabled", WINDOW), ("active", AHEAD)],
+              foreground=[("disabled", "#6d7588")])
+    style.configure("TCheckbutton", indicatorbackground=SURFACE, indicatorforeground="#ffffff", indicatormargin=6)
+    style.map("TCheckbutton", background=[("active", WINDOW)],
+              indicatorbackground=[("selected", "#2a6fc4"), ("!selected", SURFACE)])
+    style.configure("Vertical.TScrollbar", background=LINE, troughcolor=SURFACE, bordercolor=SURFACE,
+                    lightcolor=LINE, darkcolor=LINE, arrowcolor=MUTED)
+    style.map("Vertical.TScrollbar", background=[("disabled", SURFACE), ("active", MUTED)],
+              lightcolor=[("disabled", SURFACE)], darkcolor=[("disabled", SURFACE)],
+              arrowcolor=[("disabled", SURFACE)])
+    style.configure("Treeview", background=SURFACE, fieldbackground=SURFACE, foreground=TEXT, rowheight=28,
+                    borderwidth=0)
+    style.map("Treeview", background=[("selected", "#2a4a75")], foreground=[("selected", "#ffffff")])
+    style.configure("Treeview.Heading", background=WINDOW, foreground=MUTED, relief="flat", padding=(6, 6))
+    style.map("Treeview.Heading", background=[("active", WINDOW)])
+
+
+def draw_report(sheet, result, top=None, find=""):
+    """Draw the summary, or the page for one top player. find leaves only the abilities matching a search."""
+    me, tops = result.me, [top] if top else result.tops
+    solo = tops[0] if len(tops) == 1 else None
+    unit = result.metric.upper()
+    them = "Them" if solo else "Top"
+    color = CLASS_COLORS.get(result.cls, AHEAD_TEXT)
+    compared = c.compare(me, tops)
+    rate = median(p.rate for p in tops)
+    gaps, unused, casts = c.notable_rows(compared, rate)[0], c.unused_rows(compared), c.other_casts(compared, me)
+    timing = c.compare_timing(result.cooldowns, me, tops) if result.timing else []
+    if find:
+        names = sorted({r.name for r in gaps + unused + casts + timing})
+        found = {names[i] for i in search(find, names)}
+        gaps, unused, casts, timing = ([r for r in rows if r.name in found] for rows in (gaps, unused, casts, timing))
+
+    sheet.title(me.name, color)
+    sheet.paragraph(f"{result.spec} {result.cls} on {result.fight}", TEXT)
+    if solo:
+        sheet.paragraph(f"Compared with {solo.name}" + (f", ranked {solo.rank}" if solo.rank else ""))
+        if solo.url:
+            sheet.link("Open their log", lambda: webbrowser.open(solo.url))
+    else:
+        sheet.paragraph(f"Compared with the median of {len(tops)} top players")
+    for note in c.log_notes(tops, 0 if top else result.skipped, unit):
+        sheet.paragraph(note)
+    sheet.y += 10
+
+    gap = me.rate - rate
+    overview = [[unit, c.short(me.rate), c.short(rate), signed(gap, f"{me.rate / rate - 1:+.1%}")]]
+    if result.metric == "hps":
+        mine, theirs = c.overhealing(me), median(c.overhealing(p) for p in tops)
+        overview.append(["Overhealing", f"{mine:.0%}", f"{theirs:.0%}", f"{(mine - theirs) * 100:+.0f} points"])
+    length = median(p.seconds for p in tops)
+    level = median(p.item_level for p in tops)
+    overview.append(["Fight length", c.clock(me.seconds), c.clock(length), f"{me.seconds - length:+.0f}s"])
+    overview.append(["Item level", f"{me.item_level:g}", f"{level:g}", f"{me.item_level - level:+g}"])
+    overview += [[name, f"{mine:g}", f"{theirs:g}", f"{mine - theirs:+g}"]
+                 for name, mine, theirs in c.shared_stats(me, tops)]
+    sheet.table([Column("", 0, "w"), Column("You", 110), Column(them if solo else "Top median", 120),
+                 Column("Difference", 120)], overview, max_width=560)
+
+    if find and not (gaps or unused or casts or timing):
+        sheet.heading(f"No ability matches “{find}”", "Press Esc in the search box to see everything again.")
+        return
+    sheet.heading(f"{unit} gap by ability", "Furthest behind first. Each gap is split into how often the ability was "
+                  "cast and how much each cast did. Passives, procs and pets have no casts to split by.")
+    rows = []
+    for r in gaps:
+        split = c.split_gap(r.my_rate, r.my_cpm, r.top_rate, r.top_cpm)
+        why = [c.short(split[0], True), c.short(split[1], True)] if split else ["", ""]
+        per_minute = f"{r.my_cpm:.1f} vs {r.top_cpm:.1f}" if r.my_cpm or r.top_cpm else ""
+        rows.append([r.name, signed(r.gap, c.short(r.gap, True)),
+                     (r.gap, f"{r.name}: {c.short(r.gap, True)} {unit}\n{c.explain(r, len(tops))}"),
+                     c.short(r.my_rate), c.short(r.top_rate), per_minute, *why])
+    columns = [Column("Ability", 0, "w"), Column("Gap", 70), Column("", 120, "w", bar=True), Column("You", 68),
+               Column(them, 68), Column("Casts/min", 112), Column("From casts", 92), Column("From each cast", 118)]
+    if sheet.width < 860:  # a narrow window keeps the split in the bar's tooltip only
+        columns, rows = columns[:-2], [row[:-2] for row in rows]
+    sheet.table(columns, rows)
+    if not solo:
+        sheet.paragraph("Each ability has its own median, so the gaps don't add up exactly to the overall gap.")
+
+    if unused:
+        sheet.heading("Used by some top players, not by you")
+        sheet.table([Column("Ability", 0, "w"), Column("Players", 110), Column(f"{unit} for them", 120)],
+                    [[r.name, f"{r.used_by} of {len(tops)}", c.short(r.users_rate)] for r in unused], max_width=560)
+
+    if timing or (result.timing and not find):
+        draw_timing(sheet, me, tops, timing, them, color)
+
+    if casts:
+        sheet.heading("Other casts per minute", f"Cooldowns, movement and utility that do no {unit} themselves.")
+        sheet.table([Column("Ability", 0, "w"), Column("You", 90), Column(them, 90)],
+                    [[r.name, f"{r.my_cpm:.1f}", f"{r.top_cpm:.1f}"] for r in casts], max_width=560)
+
+    build = [] if find else c.build_lines(me, tops)
+    if build:
+        sheet.heading("Talents and trinkets")
+        for line in build:
+            sheet.paragraph(" ".join(line.split()), TEXT)
+
+
+def draw_timing(sheet, me, tops, cooldowns, them, color):
+    solo = len(tops) == 1
+    sheet.heading("Cooldown timing", "Lines join your use to the matching one. A slanted line means you were early or "
+                  "late, and a red cross is a use you missed.")
+    if not cooldowns:
+        sheet.paragraph("No major cooldowns are shared by most top players. Use the Cooldowns button to pick some.")
+        return
+    sheet.timeline(me, them, median(p.seconds for p in tops), c.phase_starts(me, tops), cooldowns, color)
+    sheet.y += 12
+
+    def at(seconds, phase):
+        return "" if seconds is None else c.clock(seconds) + (f"  P{phase}" if phase else "")
+
+    rows = []
+    for cd in cooldowns:
+        rows.append(f"{cd.name}: you used it {cd.my_count}×, {'they' if solo else 'top'} {cd.top_count:g}×")
+        for u in cd.uses:
+            note = u.note if cd.my_count else "you never used it"
+            bad = cd.my_count and (u.missed or "late" in note)
+            row = [at(u.mine, c.phase_at(me, u.mine) if u.mine is not None else None), at(u.top, u.top_phase),
+                   Cell(note[0].upper() + note[1:], BEHIND_TEXT if bad else TEXT)]
+            rows.append(row if solo else row + [f"{u.used_by} of {len(tops)}" if u.top is not None else ""])
+    columns = [Column("You", 110), Column(them, 110), Column("Result", 0, "w")]
+    sheet.table(columns if solo else columns + [Column("Top players", 120)], rows, max_width=720)
+    if any(not cd.my_count for cd in cooldowns):
+        sheet.paragraph("If you never used something, it may be a talent, race or item you don't have.")
+
+
+class CooldownPicker(tk.Toplevel):
+    """Pick the abilities to compare. Calls done with a list of names, or None for the automatic choice."""
+
+    def __init__(self, parent, result, done):
+        super().__init__(parent, bg=WINDOW, padx=16, pady=16)
+        self.done = done
+        self.title("Cooldowns to compare")
+        self.geometry("520x560")
+        self.minsize(420, 360)
+        self.transient(parent)
+        players = [result.me, *result.tops]
+        self.names = sorted({n for p in players for n in p.timeline}, key=str.casefold)
+        self.counts = {n: (len(result.me.timeline.get(n, [])),
+                           median(len(p.timeline.get(n, [])) for p in result.tops)) for n in self.names}
+        self.chosen = set(result.cooldowns)
+
+        self.search = tk.StringVar()
+        ttk.Label(self, text="Find an ability").pack(anchor="w")
+        ttk.Label(self, text="Enter ticks the highlighted ability. With nothing highlighted, it compares your choice.",
+                  style="Muted.TLabel", wraplength=480).pack(side="bottom", anchor="w", pady=(10, 0))
+        box = ttk.Entry(self, textvariable=self.search)
+        box.pack(fill="x", pady=(4, 10))
+        self.box = box
+        buttons = ttk.Frame(self)
+        buttons.pack(side="bottom", fill="x", pady=(12, 0))
+        ttk.Button(buttons, text="Use automatic choice", command=lambda: self.finish(None)).pack(side="left")
+        self.apply = ttk.Button(buttons, style="Main.TButton", command=self.accept)
+        self.apply.pack(side="right")
+        ttk.Button(buttons, text="Cancel", command=self.destroy).pack(side="right", padx=8)
+
+        frame = ttk.Frame(self)
+        frame.pack(fill="both", expand=True)
+        self.list = ttk.Treeview(frame, columns=("name", "you", "top"), show="headings", selectmode="browse")
+        for column, text, width, anchor in (("name", "Ability", 280, "w"), ("you", "Your uses", 90, "e"),
+                                            ("top", "Top uses", 90, "e")):
+            self.list.heading(column, text=text, anchor=anchor)
+            self.list.column(column, width=width, anchor=anchor, stretch=column == "name")
+        bar = ttk.Scrollbar(frame, orient="vertical", command=self.list.yview)
+        self.list.configure(yscrollcommand=bar.set)
+        bar.pack(side="right", fill="y")
+        self.list.pack(side="left", fill="both", expand=True)
+        self.list.bind("<ButtonRelease-1>", lambda e: self.toggle(self.list.identify_row(e.y)))
+        self.list.bind("<space>", lambda e: self.toggle(self.list.focus()))
+        for key in ("<Return>", "<KP_Enter>"):
+            box.bind(key, self.enter)
+            self.list.bind(key, self.enter)
+            self.bind(f"<Control-{key[1:]}", lambda e: self.accept())
+        box.bind("<Down>", lambda e: self.move(1))
+        box.bind("<Up>", lambda e: self.move(-1))
+        self.search.trace_add("write", lambda *a: self.fill())
+        self.bind("<Escape>", lambda e: self.destroy())
+        self.fill()
+        box.focus()
+
+    def fill(self):
+        self.list.delete(*self.list.get_children())
+        for i in search(self.search.get(), self.names):
+            self.list.insert("", "end", iid=str(i))
+            self.update_row(str(i))
+        if self.search.get().strip():
+            self.move(0)  # highlight the best match, ready for Enter
+        self.update_button()
+
+    def move(self, by):
+        rows = self.list.get_children()
+        if rows:
+            row = self.list.selection()
+            at = rows.index(row[0]) + by if row else 0
+            row = rows[max(0, min(at, len(rows) - 1))]
+            self.list.selection_set(row)
+            self.list.focus(row)
+            self.list.see(row)
+        return "break"
+
+    def enter(self, event=None):
+        row = self.list.selection()
+        if row:
+            self.toggle(row[0])
+            self.search.set("")  # ready for the next search, or for Enter to compare
+            self.list.selection_set(())
+            self.list.see(row[0])
+            self.box.focus()
+        elif not self.search.get().strip():
+            self.accept()
+        return "break"
+
+    def update_row(self, row):
+        name = self.names[int(row)]
+        mine, top = self.counts[name]
+        self.list.item(row, values=(f"{'☑' if name in self.chosen else '☐'}  {name}", mine, f"{top:g}"))
+
+    def update_button(self):
+        self.apply.configure(text=f"Compare {len(self.chosen)} cooldown{'' if len(self.chosen) == 1 else 's'}")
+        self.apply.state(["!disabled" if self.chosen else "disabled"])
+
+    def toggle(self, row):
+        if row:
+            self.chosen ^= {self.names[int(row)]}
+            self.update_row(row)
+            self.update_button()
+
+    def accept(self):
+        if self.chosen:
+            self.finish([n for n in self.names if n in self.chosen])
+
+    def finish(self, names):
+        self.destroy()
+        self.done(names)
+
+
+class App:
+    def __init__(self, root):
+        self.root = root
+        self.results = queue.Queue()
+        self.link = self.report = self.api = self.result = self.picker = None
+        self.loaded_url = ""
+        self.fights, self.players = [], []
+        self.chosen = None  # cooldown names picked by hand
+        self.busy = False
+
+        root.title("Top log comparator")
+        root.geometry("1280x860")
+        root.minsize(900, 520)
+        family = pick_family(root)
+        apply_theme(root, family)
+
+        form = ttk.Frame(root, padding=(16, 16, 16, 12))
+        form.pack(fill="x")
+        form.columnconfigure(1, weight=3)
+        form.columnconfigure(3, weight=2)
+
+        self.url = tk.StringVar()
+        ttk.Label(form, text="Report link").grid(row=0, column=0, sticky="w", padx=(0, 10))
+        self.url_box = ttk.Entry(form, textvariable=self.url)
+        self.url_box.grid(row=0, column=1, columnspan=3, sticky="ew")
+        self.url_box.bind("<Return>", lambda e: self.load())
+        self.url_box.bind("<KP_Enter>", lambda e: self.load())
+        self.url_box.bind("<Control-a>", self.select_all)
+        self.url_box.bind("<<Paste>>", self.replace_selection)
+        self.load_button = ttk.Button(form, text="Load report", command=self.load)
+        self.load_button.grid(row=0, column=4, sticky="ew", padx=(10, 0))
+
+        ttk.Label(form, text="Fight").grid(row=1, column=0, sticky="w", pady=10)
+        colors = dict(bg=SURFACE, fg=TEXT, selectbackground="#2a4a75", selectforeground="#ffffff", relief="flat",
+                      highlightthickness=1, highlightbackground=MUTED, highlightcolor=MUTED, borderwidth=0)
+        self.fight_box = SearchBox(form, lambda: self.show_players(move_on=True), self.go, colors)
+        self.fight_box.grid(row=1, column=1, sticky="ew")
+        ttk.Label(form, text="Player").grid(row=1, column=2, sticky="w", padx=10)
+        self.player_box = SearchBox(form, self.picked_player, self.go, colors)
+        self.player_box.grid(row=1, column=3, sticky="ew")
+        self.compare_button = ttk.Button(form, text="Compare", style="Main.TButton", command=self.compare)
+        self.compare_button.grid(row=1, column=4, sticky="ew", padx=(10, 0))
+
+        options = ttk.Frame(form)
+        options.grid(row=2, column=0, columnspan=5, sticky="ew")
+        ttk.Label(options, text="Top players").pack(side="left")
+        self.top = tk.StringVar(value="2")
+        top_box = ttk.Spinbox(options, from_=1, to=50, width=4, textvariable=self.top)
+        top_box.pack(side="left", padx=(10, 24))
+        ttk.Label(options, text="Measure").pack(side="left")
+        self.metric = tk.StringVar(value="Automatic")
+        metric_box = ttk.Combobox(options, textvariable=self.metric, values=list(METRICS), state="readonly", width=15)
+        metric_box.pack(side="left", padx=(10, 24))
+        for box in (top_box, metric_box):
+            box.bind("<Return>", lambda e: self.go())
+            box.bind("<KP_Enter>", lambda e: self.go())
+        self.timing = tk.BooleanVar(value=True)
+        ttk.Checkbutton(options, text="Cooldown timing", variable=self.timing).pack(side="left", padx=(0, 10))
+        self.cooldown_button = ttk.Button(options, command=self.pick_cooldowns)
+        self.cooldown_button.pack(side="left")
+        self.copy_button = ttk.Button(options, text="Copy as text", command=self.copy)
+        self.copy_button.pack(side="right")
+
+        # Packed before the report so it stays visible when the window is small.
+        self.status = ttk.Label(root, padding=(16, 8), anchor="w", style="Muted.TLabel")
+        self.status.pack(side="bottom", fill="x")
+
+        body = ttk.Frame(root, padding=(16, 0))
+        body.pack(fill="both", expand=True)
+        side = ttk.Frame(body)
+        side.pack(side="left", fill="y", padx=(0, 12))
+        ttk.Label(side, text="Find an ability (Ctrl+F)").pack(anchor="w")
+        self.find = tk.StringVar()
+        self.find_box = ttk.Entry(side, textvariable=self.find)
+        self.find_box.pack(fill="x", pady=(6, 12))
+        self.find_box.bind("<Escape>", lambda e: self.find.set(""))
+        self.find_box.bind("<Control-a>", self.select_all)
+        self.find.trace_add("write", lambda *a: self.show_page())
+        root.bind("<Control-f>", self.focus_find)
+        self.pages = ttk.Treeview(side, columns=("rate",), selectmode="browse")
+        self.pages.heading("#0", text="Compare with", anchor="w")
+        self.pages.column("#0", width=170, stretch=True)
+        self.pages.column("rate", width=80, anchor="e", stretch=False)
+        self.pages.pack(fill="both", expand=True)
+        self.pages.bind("<<TreeviewSelect>>", lambda e: self.show_page())
+        self.sheet = Sheet(body, family)
+        self.sheet.pack(side="left", fill="both", expand=True)
+        self.sheet.show(self.draw_empty)
+
+        self.url.trace_add("write", lambda *a: self.refresh())
+        self.say("")
+        self.refresh()
+        self.url_box.focus()
+
+    # ----------------------------------------------------------- form
+
+    def draw_empty(self, sheet):
+        sheet.title("Compare a log")
+        sheet.paragraph("1.  Paste a Warcraft Logs report link and press Enter.\n"
+                        "2.  Type to find the fight and the player.\n"
+                        "3.  Press Enter on Compare to see how they differ from the top players of their spec.", TEXT)
+
+    def focus_find(self, event):
+        self.find_box.focus()
+        self.find_box.select_range(0, "end")
+        return "break"
+
+    def go(self):
+        """Enter in the form: compare if everything is filled in, otherwise move to what is missing."""
+        if self.busy:
+            return
+        if not self.compare_button.instate(["disabled"]):
+            self.compare()
+        elif self.report is None or self.url.get().strip() != self.loaded_url:
+            self.load()
+        else:
+            self.player_box.focus()
+
+    def move_on(self):
+        """Put the focus on the next step, so Enter carries on."""
+        if self.player_box.current() < 0:
+            self.player_box.focus()
+        else:
+            self.compare_button.focus()
+
+    def picked_player(self):
+        self.refresh()
+        self.move_on()
+        self.say("Press Enter to compare.")
+
+    def select_all(self, event):
+        event.widget.select_range(0, "end")
+        return "break"
+
+    def replace_selection(self, event):
+        # Tk on Linux pastes next to selected text instead of over it.
+        if event.widget.selection_present():
+            event.widget.delete("sel.first", "sel.last")
+
+    def say(self, text, error=False):
+        self.status.configure(text=text, foreground=BEHIND_TEXT if error else MUTED)
+
+    def refresh(self):
+        """Enable only what can be used now."""
+        loaded = self.report is not None and self.url.get().strip() == self.loaded_url
+        self.load_button.state(["disabled" if self.busy or not self.url.get().strip() else "!disabled"])
+        for box in (self.fight_box, self.player_box):
+            box.set_enabled(loaded and not self.busy)
+        ready = loaded and not self.busy and self.player_box.current() >= 0
+        self.compare_button.state(["!disabled" if ready else "disabled"])
+        can_pick = self.result and self.result.timing and not self.busy
+        self.cooldown_button.state(["!disabled" if can_pick else "disabled"])
+        self.cooldown_button.configure(
+            text=f"Cooldowns: {len(self.chosen)} picked" if self.chosen else "Cooldowns: automatic")
+        self.copy_button.state(["!disabled" if self.result else "disabled"])
+
+    def show_players(self, source=None, move_on=False):
+        fight = self.fights[self.fight_box.current()]
+        current = self.player_box.current()
+        if source is None and current >= 0:
+            source = self.players[current]["id"]  # keep the same player when switching fights
+        self.players = sorted(c.players_in(self.report, fight["id"]), key=lambda p: p["name"].casefold())
+        self.player_box.set_values([player_label(p) for p in self.players])
+        for i, p in enumerate(self.players):
+            if p["id"] == source:
+                self.player_box.current(i)
+        self.refresh()
+        if move_on:
+            self.move_on()
+
+    # ----------------------------------------------- background work
+
+    def start(self, work, done):
+        """Run work off the main thread so the window stays responsive, then pass its result to done."""
+        self.busy = True
+        if self.picker:
+            self.picker.destroy()
+        self.refresh()
+
+        def worker():
+            try:
+                self.results.put(("done", work()))
+            except c.UserError as e:
+                self.results.put(("error", str(e)))
+            except Exception as e:  # keep the window usable, whatever a log contains
+                self.results.put(("error", f"Something unexpected went wrong ({type(e).__name__}: {e})."))
+
+        threading.Thread(target=worker, daemon=True).start()
+        self.poll(done)
+
+    def poll(self, done):
+        while True:
+            try:
+                kind, value = self.results.get_nowait()
+            except queue.Empty:
+                self.root.after(50, self.poll, done)
+                return
+            if kind == "progress":
+                if value:
+                    self.say(value)
+                continue
+            self.busy = False
+            self.refresh()
+            if kind == "error":
+                self.say(value, error=True)
+            else:
+                done(value)
+            self.refresh()
+            return
+
+    def load(self):
+        url = self.url.get().strip()
+        if self.busy or not url:
+            return
+        self.say("Loading report...")
+
+        def work():
+            link = c.parse_url(url)
+            api = self.api or c.connect()
+            return url, link, api, c.load_report(api, link)
+
+        self.start(work, self.loaded)
+
+    def loaded(self, result):
+        self.loaded_url, self.link, self.api, self.report = result
+        self.fights = [f for f in self.report["fights"] if f.get("boss")]
+        self.players = []
+        self.player_box.set_values([])
+        self.fight_box.set_values([fight_label(f) for f in self.fights])
+        if not self.fights:
+            self.report = None
+            self.say("This report has no boss fights.", error=True)
+            return
+        wanted = next((i for i, f in enumerate(self.fights) if str(f["id"]) == self.link.fight), len(self.fights) - 1)
+        self.fight_box.current(wanted)
+        self.show_players(self.link.source, move_on=True)
+        self.say("Report loaded. " + ("Press Enter to compare." if self.player_box.current() >= 0 else
+                                      "Type to find a player by name, class or spec."))
+
+    def compare(self):
+        top = self.top.get().strip()
+        if not top.isdecimal() or not 1 <= int(top) <= 50:
+            self.say("Top players must be a number from 1 to 50.", error=True)
+            return
+        api, link = self.api, self.link
+        fight, player = self.fights[self.fight_box.current()], self.players[self.player_box.current()]
+        metric, timing = METRICS[self.metric.get()], self.timing.get()
+        self.say(f"Loading {player['name']}...")
+        self.start(lambda: c.build_comparison(api, link, fight, player, int(top), metric, timing=timing,
+                                              log=lambda text: self.results.put(("progress", text))), self.show)
+
+    # --------------------------------------------------------- report
+
+    def show(self, result):
+        self.result = result
+        self.automatic = list(result.cooldowns)
+        reset = False
+        if result.timing and self.chosen:
+            # Keep picked cooldowns between fights, but not for a spec that has none of them.
+            known = {n for p in [result.me, *result.tops] for n in p.timeline}
+            kept = [n for n in self.chosen if n in known]
+            if kept:
+                result.cooldowns = kept
+            self.chosen = kept or None
+            reset = not kept
+
+        self.pages.delete(*self.pages.get_children())
+        self.pages.heading("rate", text=result.metric.upper(), anchor="e")
+        everyone = f"All {len(result.tops)} (median)" if len(result.tops) > 1 else result.tops[0].name
+        self.pages.insert("", "end", iid="all", text=everyone, values=(c.short(median(p.rate for p in result.tops)),))
+        if len(result.tops) > 1:
+            for i, top in enumerate(result.tops):
+                self.pages.insert("", "end", iid=str(i), text=f"{top.rank}. {top.name}", values=(c.short(top.rate),))
+        self.pages.selection_set("all")
+        self.show_page()
+        if self.root.focus_get() in (self.compare_button, self.root, None):
+            self.pages.focus_set()  # the arrow keys now switch between players
+            self.pages.focus("all")
+        left = f" {self.api.remaining} requests left." if self.api.remaining is not None else ""
+        back = " Nobody used the cooldowns you picked, so the automatic choice is back." if reset else ""
+        count = len(result.tops)
+        self.say(f"Compared {result.me.name} with {count} top player{'' if count == 1 else 's'}.{left}{back}")
+
+    def selected_top(self):
+        picked = self.pages.selection()
+        return self.result.tops[int(picked[0])] if picked and picked[0] != "all" else None
+
+    def show_page(self, keep_place=False):
+        if self.result and self.pages.selection():
+            result, top, find = self.result, self.selected_top(), self.find.get().strip()
+            self.sheet.show(lambda sheet: draw_report(sheet, result, top, find), keep_place)
+
+    def pick_cooldowns(self):
+        if self.picker and self.picker.winfo_exists():
+            self.picker.lift()
+            return
+        self.picker = CooldownPicker(self.root, self.result, self.use_cooldowns)
+
+    def use_cooldowns(self, names):
+        """Everyone's casts are already loaded, so changing the choice needs no new requests."""
+        self.chosen = names
+        self.result.cooldowns = names or list(self.automatic)
+        self.show_page(keep_place=True)
+        self.refresh()
+
+    def copy(self):
+        self.root.clipboard_clear()
+        self.root.clipboard_append(self.result.page(self.selected_top(), limit=1000))
+        self.say("Copied this page as text.")
+
+
+def main():
+    root = tk.Tk()
+    App(root)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()

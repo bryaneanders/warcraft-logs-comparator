@@ -1,0 +1,267 @@
+import time
+import tkinter as tk
+import unittest
+from unittest import mock
+
+import compare as c
+import gui
+from search import search
+
+LINK = "https://www.warcraftlogs.com/reports/1M9D4mbcGXKTYFZB?fight=2&source=7"
+
+
+def player(pid, name, *fights):
+    return {"id": pid, "name": name, "type": "Hunter", "icon": "Hunter-Survival", "fights": [{"id": f} for f in fights]}
+
+
+REPORT = {
+    "fights": [{"id": 1, "boss": 0, "start_time": 0, "end_time": 1}]
+    + [{"id": i, "boss": 9, "name": f"Boss {i}", "difficulty": 5, "kill": i == 2, "start_time": 0, "end_time": 60000}
+       for i in (2, 3)],
+    "friendlies": [player(7, "Zed", 2, 3), player(8, "Amy", 2), {**player(9, "Cat", 2), "type": "Pet"}],
+}
+
+
+def performance(name, total, rank=None):
+    return c.Performance(name, 60, [{"name": "Shot", "guid": 1, "total": total}],
+                         [{"name": n, "guid": i, "total": total // 10000} for i, n in ((1, "Shot"), (2, "Sprint"))],
+                         rank=rank,
+                         url=f"https://www.warcraftlogs.com/reports/{name}")
+
+
+class Gui(unittest.TestCase):
+    def setUp(self):
+        try:
+            self.root = tk.Tk()
+        except tk.TclError:
+            self.skipTest("no display")
+        self.root.withdraw()
+        self.addCleanup(self.root.destroy)
+        self.app = gui.App(self.root)
+
+    def wait(self):
+        end = time.time() + 5
+        while self.app.busy and time.time() < end:
+            self.root.update()
+            time.sleep(0.01)
+        self.assertFalse(self.app.busy)
+
+    def load(self, url=LINK):
+        self.app.url.set(url)
+        with mock.patch.object(c, "connect", return_value=mock.Mock(remaining="700")), \
+                mock.patch.object(c, "load_report", return_value=REPORT):
+            self.app.load()
+            self.wait()
+
+    def status(self):
+        return str(self.app.status.cget("text"))
+
+    def test_link_selects_fight_and_player(self):
+        self.load()
+        self.assertEqual(self.app.fight_box.get(), "2: Boss 2 Mythic (kill, 1:00)")
+        self.assertEqual(self.app.player_box.get(), "Zed (Hunter, Survival)")
+        self.assertEqual(len(self.app.players), 2)
+        self.assertFalse(self.app.compare_button.instate(["disabled"]))
+
+    def test_switching_fight_keeps_player_only_if_present(self):
+        self.load()
+        self.app.fight_box.current(1)
+        self.app.show_players()
+        self.assertEqual(self.app.player_box.get(), "Zed (Hunter, Survival)")
+        self.app.fight_box.current(0)
+        self.app.show_players(source=8)
+        self.app.fight_box.current(1)
+        self.app.show_players()
+        self.assertEqual(self.app.player_box.get(), "")
+        self.assertTrue(self.app.compare_button.instate(["disabled"]))
+
+    def test_editing_the_link_needs_a_reload(self):
+        self.load()
+        self.app.url.set(LINK + "0")
+        self.assertTrue(self.app.compare_button.instate(["disabled"]))
+
+    def test_bad_link_shows_error_and_recovers(self):
+        self.load("https://example.com")
+        self.assertIn("isn't a Warcraft Logs report link", self.status())
+        self.load()
+        self.assertIn("Report loaded", self.status())
+
+    def compare(self, result):
+        with mock.patch.object(c, "build_comparison", return_value=result):
+            self.app.compare()
+            self.wait()
+        self.root.update()
+
+    def result(self, **more):
+        tops = [performance("Ann", 120000, 1), performance("Bob", 90000, 4)]
+        return c.Comparison(performance("Zed", 60000), tops, 0, "dps", "Title", bool(more), [], "Survival", "Hunter",
+                            "Boss")
+
+    def timed_result(self, *names):
+        result = self.result(timing=True)
+        for p in [result.me, *result.tops]:
+            p.timeline = {n: [1, 50] for n in names}
+        result.cooldowns = [names[0]]
+        return result
+
+    def drawn(self):
+        canvas = self.app.sheet.canvas
+        return [canvas.itemcget(i, "text") for i in canvas.find_all() if canvas.type(i) == "text"]
+
+    def test_compare_lists_a_page_per_player(self):
+        self.load()
+        self.compare(self.result())
+        self.compare(self.result())  # a second run replaces the first one's pages
+        pages = [self.app.pages.item(p, "text") for p in self.app.pages.get_children()]
+        self.assertEqual(pages, ["All 2 (median)", "1. Ann", "4. Bob"])
+        self.assertIn("700 requests left", self.status())
+        self.assertIn("Compared with the median of 2 top players", self.drawn())
+        self.app.pages.selection_set("1")
+        self.root.update()
+        self.assertIn("Compared with Bob, ranked 4", self.drawn())
+
+    def test_picked_cooldowns_are_used_kept_and_undone(self):
+        self.load()
+        self.assertTrue(self.app.cooldown_button.instate(["disabled"]))
+        self.compare(self.timed_result("Burst", "Nova"))
+        self.app.use_cooldowns(["Nova"])
+        self.assertEqual(self.app.result.cooldowns, ["Nova"])
+        self.assertTrue(any(t.startswith("Nova: you used it") for t in self.drawn()))
+        self.assertFalse(any(t.startswith("Burst: you used it") for t in self.drawn()))
+        self.compare(self.timed_result("Burst", "Nova"))
+        self.assertEqual(self.app.result.cooldowns, ["Nova"])
+        self.app.use_cooldowns(None)
+        self.assertEqual(self.app.result.cooldowns, ["Burst"])
+
+    def test_picked_cooldowns_reset_for_a_spec_without_them(self):
+        self.load()
+        self.compare(self.timed_result("Burst", "Nova"))
+        self.app.use_cooldowns(["Nova"])
+        self.compare(self.timed_result("Smite"))
+        self.assertEqual(self.app.result.cooldowns, ["Smite"])
+        self.assertIsNone(self.app.chosen)
+        self.assertIn("automatic choice is back", self.status())
+
+    def test_picker_keeps_ticks_while_searching(self):
+        picked = []
+        picker = gui.CooldownPicker(self.root, self.timed_result("Burst", "Nova"), picked.append)
+        picker.search.set("nov")
+        self.assertEqual(len(picker.list.get_children()), 1)
+        picker.toggle(picker.list.get_children()[0])
+        picker.search.set("")
+        picker.accept()
+        self.assertEqual(picked, [["Burst", "Nova"]])
+
+    def test_picker_needs_at_least_one(self):
+        picker = gui.CooldownPicker(self.root, self.timed_result("Burst"), lambda names: None)
+        picker.toggle(picker.list.get_children()[0])
+        self.assertTrue(picker.apply.instate(["disabled"]))
+
+    def type_in(self, box, text):
+        """Type into a search box the way its key handler sees it."""
+        box.text.set(text)
+        box.typed(mock.Mock(keysym=text[-1]))
+
+    def test_player_search_picks_best_match(self):
+        self.load(LINK.replace("&source=7", ""))
+        self.assertEqual(self.app.player_box.get(), "")
+        self.type_in(self.app.player_box, "amy")
+        self.assertTrue(self.app.player_box.is_open)
+        self.app.player_box.enter(None)
+        self.assertEqual(self.app.player_box.get(), "Amy (Hunter, Survival)")
+        self.assertFalse(self.app.compare_button.instate(["disabled"]))
+
+    def test_enter_without_a_match_changes_nothing(self):
+        self.load()
+        self.type_in(self.app.player_box, "qqq")
+        with mock.patch.object(c, "build_comparison") as build:
+            self.app.player_box.enter(None)
+        build.assert_not_called()
+        self.app.player_box.escape(None)
+        self.assertEqual(self.app.player_box.text.get(), "Zed (Hunter, Survival)")
+
+    def test_enter_in_the_form_compares(self):
+        self.load()
+        with mock.patch.object(c, "build_comparison", return_value=self.result()) as build:
+            self.app.player_box.enter(None)
+            self.wait()
+        build.assert_called_once()
+
+    def test_enter_presses_buttons(self):
+        for style in ("TButton", "TCheckbutton"):
+            self.assertTrue(self.root.bind_class(style, "<Return>"))
+
+    def test_find_narrows_the_page(self):
+        self.load()
+        self.compare(self.result())
+        self.assertIn("Shot", self.drawn())
+        self.assertIn("Other casts per minute", self.drawn())
+        self.app.find.set("sprint")
+        self.assertIn("Sprint", self.drawn())
+        self.assertNotIn("Shot", self.drawn())
+        self.app.find.set("zzz")
+        self.assertIn("No ability matches “zzz”", self.drawn())
+        self.app.find.set("sho")
+        self.assertIn("Shot", self.drawn())
+
+    def test_picker_by_keyboard(self):
+        picked = []
+        picker = gui.CooldownPicker(self.root, self.timed_result("Burst", "Nova"), picked.append)
+        picker.search.set("nova")
+        picker.enter()  # tick the match
+        self.assertEqual(picked, [])
+        picker.enter()  # nothing highlighted: compare
+        self.assertEqual(picked, [["Burst", "Nova"]])
+
+    def test_copies_the_open_page(self):
+        self.load()
+        self.compare(self.result())
+        with mock.patch.object(self.root, "clipboard_clear"), mock.patch.object(self.root, "clipboard_append") as add:
+            self.app.copy()
+        self.assertIn("Top 2 median", add.call_args[0][0])
+
+    def test_rejects_bad_player_count(self):
+        self.load()
+        self.app.top.set("0")
+        self.app.compare()
+        self.assertIn("1 to 50", self.status())
+        self.assertFalse(self.app.busy)
+
+    def test_unexpected_failure_leaves_the_window_usable(self):
+        self.load()
+        with mock.patch.object(c, "build_comparison", side_effect=KeyError("x")):
+            self.app.compare()
+            self.wait()
+        self.assertIn("KeyError", self.status())
+        self.assertFalse(self.app.compare_button.instate(["disabled"]))
+
+
+class Search(unittest.TestCase):
+    names = ["Survival of the Fittest", "Aimed Shot", "Nek'zali", "Shot", "Élan", "운마에", "Johnnwick (Hunter)"]
+
+    def found(self, text):
+        return [self.names[i] for i in search(text, self.names)]
+
+    def test_words_in_any_order(self):
+        self.assertEqual(self.found("shot aim"), ["Aimed Shot"])
+
+    def test_ignores_punctuation_accents_and_case(self):
+        self.assertEqual(self.found("NEKZALI"), ["Nek'zali"])
+        self.assertEqual(self.found("elan"), ["Élan"])
+
+    def test_best_match_first(self):
+        self.assertEqual(self.found("shot"), ["Shot", "Aimed Shot"])
+
+    def test_korean_names(self):
+        self.assertEqual(self.found("운마"), ["운마에"])
+
+    def test_missing_letter_still_finds_it(self):
+        self.assertEqual(self.found("johnwick"), ["Johnnwick (Hunter)"])
+
+    def test_empty_and_hopeless(self):
+        self.assertEqual(len(self.found("  ")), len(self.names))
+        self.assertEqual(self.found("xyzzy"), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
