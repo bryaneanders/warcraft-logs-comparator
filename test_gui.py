@@ -91,6 +91,12 @@ class Gui(unittest.TestCase):
         self.app.url.set(LINK + "0")
         self.assertTrue(self.app.compare_button.instate(["disabled"]))
 
+    def test_id_alone_loads_the_last_boss_fight(self):
+        self.load("1M9D4mbcGXKTYFZB")
+        self.assertIn("Report loaded", self.status())
+        self.assertEqual(self.app.fight_box.current(), len(self.app.fights) - 1)
+        self.assertEqual(self.app.player_box.get(), "")
+
     def test_bad_link_shows_error_and_recovers(self):
         self.load("https://example.com")
         self.assertIn("isn't a Warcraft Logs report link", self.status())
@@ -264,6 +270,31 @@ class Gui(unittest.TestCase):
         self.assertEqual(self.app.zoom, gui.ZOOMS[0])
         gui.ZOOM_FILE.write_text("nonsense")
         self.assertEqual(self.app.saved_zoom(), 1)
+
+    def test_zoom_sizes_the_controls_as_far_as_they_fit(self):
+        app, text = self.app, gui.font.nametofont("TkDefaultFont", self.root)
+        needed = app.form.winfo_reqwidth
+        window = mock.patch.object(self.root, "winfo_width", return_value=round(1600 * app.display)).start()
+        self.addCleanup(mock.patch.stopall)
+        app.fit_controls()
+        self.root.update_idletasks()
+        self.assertEqual((app.controls, text.cget("size")), (app.display, -round(13 * app.display)))
+        before = needed(), app.pages.column("#0", "width")
+        app.set_zoom(0.5)
+        self.assertLess(needed(), before[0] * 0.7)
+        app.url.set("text")
+        self.root.update_idletasks()
+        self.assertLessEqual(app.url_box.bbox(0)[1] + app.url_box.bbox(0)[3], app.url_box.winfo_reqheight())
+        app.set_zoom(3)
+        self.assertGreater(app.controls, app.display)
+        self.assertGreater(app.sheet.scale, app.controls)  # the report scrolls, so it can go further
+        for width in (1600, 1300, 1000, 700):
+            window.return_value = round(width * app.display)
+            app.fit_controls()
+            self.assertTrue(needed() <= window.return_value or app.controls == app.display)
+        window.return_value = round(1600 * app.display)
+        app.set_zoom(1)
+        self.assertEqual((needed(), app.pages.column("#0", "width")), before)
 
     def test_copies_the_open_page(self):
         self.load()

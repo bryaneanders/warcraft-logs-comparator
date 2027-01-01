@@ -82,11 +82,16 @@ class Link:
 
 
 def parse_url(url):
+    """Read a report link, or just the report's ID."""
+    url = url.strip()
+    if re.match(r"(?:a:)?[A-Za-z0-9]{16}(?:[/?#]|$)", url):
+        url = "https://www.warcraftlogs.com/reports/" + url
     parts = urllib.parse.urlparse(url)
     host = parts.hostname or ""
     match = re.match(r"/reports/((?:a:)?[A-Za-z0-9]{16})(?:/|$)", parts.path)
     if not (host == "warcraftlogs.com" or host.endswith(".warcraftlogs.com")) or not match:
-        raise UserError("That isn't a Warcraft Logs report link (https://www.warcraftlogs.com/reports/...).")
+        raise UserError("That isn't a Warcraft Logs report link (https://www.warcraftlogs.com/reports/...) "
+                        "or a 16-character report ID.")
     args = {**urllib.parse.parse_qs(parts.query), **urllib.parse.parse_qs(parts.fragment)}
     first = {k: v[0] for k, v in args.items()}
     source = first.get("source", "")
@@ -179,6 +184,9 @@ class Api:
                                 "so try again later and it will carry on.") from None
             if e.code == 401:
                 raise UserError("Warcraft Logs rejected the API key. Check that it's your v1 client key.") from None
+            if e.code == 400 and path.startswith("report/fights/"):
+                raise ApiError("Warcraft Logs can't find that report. Check the link or ID, and that the report "
+                               "isn't private.") from None
             raise ApiError(f"Warcraft Logs returned HTTP {e.code} for {path}.") from None
         except (OSError, ValueError) as e:
             raise ApiError(f"Could not read {path} from Warcraft Logs ({type(e).__name__}).") from None
@@ -853,7 +861,7 @@ def run(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("url", help="report link, in quotes")
+    parser.add_argument("url", help="report link, in quotes, or just the report ID")
     parser.add_argument("--player", help="character name (not needed if the link has source=)")
     parser.add_argument("--fight", help="fight number or 'last', if the link doesn't have one")
     parser.add_argument("--top", type=positive, default=10, help="how many top players to compare with (default 10)")
