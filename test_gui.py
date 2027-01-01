@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 import compare as c
+import history
 import gui
 from search import search
 
@@ -47,6 +48,9 @@ class Gui(unittest.TestCase):
         zoom = mock.patch.object(gui, "ZOOM_FILE", Path(folder.name) / "zoom.txt")
         zoom.start()
         self.addCleanup(zoom.stop)
+        past = mock.patch.object(history, "FOLDER", Path(folder.name) / "history")
+        past.start()
+        self.addCleanup(past.stop)
         self.addCleanup(self.root.destroy)
         self.app = gui.App(self.root)
 
@@ -112,7 +116,7 @@ class Gui(unittest.TestCase):
     def result(self, **more):
         tops = [performance("Ann", 120000, 1), performance("Bob", 90000, 4)]
         return c.Comparison(performance("Zed", 60000), tops, 0, "dps", "Title", bool(more), [], "Survival", "Hunter",
-                            "Boss")
+                            "Boss", "code-2-7-dps")
 
     def timed_result(self, *names):
         result = self.result(timing=True)
@@ -141,6 +145,68 @@ class Gui(unittest.TestCase):
         self.app.pages.selection_set("1")
         self.root.update()
         self.assertIn("Compared with Bob, ranked 4", self.drawn())
+
+    def past(self):
+        return [(self.app.past.item(i, "text"), self.app.past.item(i, "values")[0])
+                for i in self.app.past.get_children()]
+
+    def open_past(self, row):
+        self.app.past.selection_set(self.app.past.get_children()[row])
+        self.app.open_saved()  # hidden windows on a Mac don't send the selection event
+        self.root.update()
+
+    def test_headings_explain_themselves_inside_the_window(self):
+        sheet = self.app.sheet
+        sheet.show(lambda s: s.table([gui.Column("A", 100), gui.Column("B", 90, note="A long explanation " * 4)], []))
+        canvas = sheet.canvas
+        shown = []
+        with mock.patch.object(canvas, "tag_bind", side_effect=lambda item, event, call: shown.append((event, call))):
+            sheet.redraw()
+        for x, y in ((5, 5), (canvas.winfo_width() - 5, 300)):
+            dict(shown)["<Enter>"](mock.Mock(x=x, y=y))
+            self.assertIn("A long explanation " * 4, self.drawn())
+            if canvas.winfo_width() > 500:
+                x0, y0, x1, _ = canvas.bbox("tip")
+                self.assertTrue(x0 >= 0 and y0 >= 0 and x1 <= canvas.winfo_width())
+        dict(shown)["<Leave>"](None)
+        self.assertEqual(canvas.find_withtag("tip"), ())
+
+    def test_history_keeps_fights_and_players_and_opens_them(self):
+        self.load()
+        for name, fight, key in (("Zed", "Boss 2", "a"), ("Zed", "Boss 3", "b"), ("Amy", "Boss 2", "c")):
+            result = self.result()
+            result.me, result.fight, result.key = performance(name, 60000), fight, key
+            self.compare(result)
+            time.sleep(0.01)
+        self.assertEqual(self.past(), [("Amy", "Boss 2"), ("Zed", "Boss 3"), ("Zed", "Boss 2")])
+        with mock.patch.object(c, "build_comparison") as build:
+            self.open_past(1)
+        build.assert_not_called()
+        self.assertIn("Zed", self.drawn())
+        self.assertIn("Survival Hunter on Boss 3", self.drawn())
+        self.assertIn("Zed on Boss 3, compared 20", self.status())
+
+    def test_history_updates_a_repeated_comparison(self):
+        self.load()
+        for _ in range(2):
+            self.compare(self.result())
+        self.assertEqual(len(self.past()), 1)
+
+    def test_history_remove(self):
+        self.load()
+        self.compare(self.result())
+        self.app.remove_saved()
+        self.assertEqual(self.past(), [])
+        self.assertEqual(history.entries(), [])
+        self.assertIn("Zed", self.drawn())  # the open page stays
+        self.assertTrue(self.app.remove_button.instate(["disabled"]))
+
+    def test_history_problem_does_not_lose_the_comparison(self):
+        self.load()
+        with mock.patch.object(history, "save", side_effect=PermissionError(13, "Permission denied")):
+            self.compare(self.result())
+        self.assertIn("Zed", self.drawn())
+        self.assertIn("couldn't be added to the history (Permission denied)", self.status())
 
     def test_picked_cooldowns_are_used_kept_and_undone(self):
         self.load()

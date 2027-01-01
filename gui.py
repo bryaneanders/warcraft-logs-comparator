@@ -5,6 +5,7 @@ import contextlib
 import queue
 import sys
 import threading
+import time
 import tkinter as tk
 import webbrowser
 from functools import partial
@@ -12,6 +13,7 @@ from statistics import median
 from tkinter import font, ttk
 
 import compare as c
+import history
 from search import SearchBox, search
 from sheet import (AHEAD, AHEAD_TEXT, BEHIND_TEXT, LINE, MUTED, STRIPE, SURFACE, TEXT, WINDOW, Cell, Column, Sheet,
                    display_scale, pick_family)
@@ -199,8 +201,17 @@ def draw_report(sheet, result, top=None, find=""):
         rows.append([r.name, signed(r.gap, c.short(r.gap, True)),
                      (r.gap, f"{r.name}: {c.short(r.gap, True)} {unit}\n{c.explain(r, len(tops))}"),
                      c.short(r.my_rate), c.short(r.top_rate), per_minute, *why])
-    columns = [Column("Ability", 0, "w"), Column("Gap", 70), Column("", 120, "w", bar=True), Column("You", 68),
-               Column(them, 68), Column("Casts/min", 112), Column("From casts", 92), Column("From each cast", 118)]
+    theirs = "their" if solo else "the top players'"
+    columns = [
+        Column("Ability", 0, "w"),
+        Column("Gap", 70, note=f"Your {unit} from this ability minus {theirs}.\nMinus means you are behind."),
+        Column("", 120, "w", bar=True), Column("You", 68), Column(them, 68),
+        Column("Casts/min", 112, note="Casts each minute: yours, then theirs."),
+        Column("From casts", 92, note="The part of the gap from casting it more or less often.\n"
+                                      "Minus: you cast it less. Look for downtime or delayed uses."),
+        Column("From each cast", 118, note="The part of the gap from each cast doing more or less.\n"
+                                           "Minus: your casts did less. Gear, buffs, timing and\n"
+                                           "the number of targets all affect this.")]
     if sheet.width < 860:  # a narrow window keeps the split in the bar's tooltip only
         columns, rows = columns[:-2], [row[:-2] for row in rows]
     sheet.table(columns, rows)
@@ -422,6 +433,7 @@ class App:
         self.root = root
         self.results = queue.Queue()
         self.link = self.report = self.api = self.result = self.picker = self.key_dialog = None
+        self.open_file = None  # the history entry on show
         self.loaded_url = ""
         self.fights, self.players = [], []
         self.chosen = None  # cooldown names picked by hand
@@ -512,12 +524,26 @@ class App:
         self.find_box.bind("<Control-a>", self.select_all)
         self.find.trace_add("write", lambda *a: self.show_page())
         root.bind("<Command-f>" if mac else "<Control-f>", self.focus_find)
-        self.pages = ttk.Treeview(side, columns=("rate",), selectmode="browse")
+        self.pages = ttk.Treeview(side, columns=("rate",), selectmode="browse", height=2)
         self.pages.heading("#0", text="Compare with", anchor="w")
-        self.pages.column("#0", width=170, stretch=True)
+        self.pages.column("#0", width=220, stretch=True)
         self.pages.column("rate", width=80, anchor="e", stretch=False)
         self.pages.pack(fill="both", expand=True)
         self.pages.bind("<<TreeviewSelect>>", lambda e: self.show_page())
+        past = ttk.Frame(side)
+        past.pack(fill="x", pady=(12, 6))
+        ttk.Label(past, text="History").pack(side="left")
+        self.remove_button = ttk.Button(past, text="Remove", command=self.remove_saved)
+        self.remove_button.pack(side="right")
+        self.past = ttk.Treeview(side, columns=("fight", "rate"), selectmode="browse", height=2)
+        for column, text, width, anchor in (("#0", "Player", 100, "w"), ("fight", "Fight", 130, "w"),
+                                            ("rate", "DPS/HPS", 70, "e")):
+            self.past.heading(column, text=text, anchor=anchor)
+            self.past.column(column, width=width, anchor=anchor, stretch=column == "fight")
+        self.past.pack(fill="both", expand=True)
+        self.past.bind("<<TreeviewSelect>>", lambda e: self.open_saved())
+        self.past.bind("<Delete>", lambda e: self.remove_saved())
+        self.past.bind("<BackSpace>", lambda e: self.remove_saved())
         self.sheet = Sheet(body, family, scale)
         self.sheet.pack(side="left", fill="both", expand=True)
         self.sheet.show(self.draw_empty)
@@ -527,6 +553,7 @@ class App:
 
         self.url.trace_add("write", lambda *a: self.refresh())
         self.say("")
+        self.list_saved()
         self.refresh()
         self.url_box.focus()
 
@@ -670,6 +697,7 @@ class App:
         self.cooldown_button.configure(
             text=f"Cooldowns: {len(self.chosen)} picked" if self.chosen else "Cooldowns: automatic")
         self.copy_button.state(["!disabled" if self.result else "disabled"])
+        self.remove_button.state(["!disabled" if self.past.selection() else "disabled"])
 
     def show_players(self, source=None, move_on=False):
         fight = self.fights[self.fight_box.current()]
@@ -767,11 +795,70 @@ class App:
         metric, timing = METRICS[self.metric.get()], self.timing.get()
         self.say(f"Loading {player['name']}...")
         self.start(lambda: c.build_comparison(api, link, fight, player, int(top), metric, timing=timing,
-                                              log=lambda text: self.results.put(("progress", text))), self.show)
+                                              log=lambda text: self.results.put(("progress", text))), self.finished)
 
     # --------------------------------------------------------- report
 
+    def finished(self, result):
+        try:
+            self.open_file, problem = history.save(result), ""
+        except OSError as e:
+            self.open_file, problem = None, f" It couldn't be added to the history ({e.strerror})."
+        reset = self.show(result)
+        self.list_saved()
+        left = f" {self.api.remaining} requests left." if self.api.remaining is not None else ""
+        count = len(result.tops)
+        self.say(f"Compared {result.me.name} with {count} top player{'' if count == 1 else 's'}.{left}{reset}{problem}")
+
+    def list_saved(self):
+        """Fill the history list, with the one on show selected."""
+        self.saved = {str(e.file): e for e in history.entries()}
+        self.past.delete(*self.past.get_children())
+        for file, e in self.saved.items():
+            self.past.insert("", "end", iid=file, text=e.player, values=(e.fight, c.short(e.rate)))
+        if str(self.open_file) in self.saved:
+            self.past.selection_set(str(self.open_file))
+            self.past.focus(str(self.open_file))
+            self.past.see(str(self.open_file))
+
+    def open_saved(self):
+        self.refresh()
+        file = next(iter(self.past.selection()), None)
+        if not file or file == str(self.open_file):
+            return
+        entry = self.saved[file]
+        try:
+            result = history.load(entry.file)
+        except c.UserError as e:
+            self.say(str(e), error=True)
+            return
+        if self.picker:
+            self.picker.destroy()  # it belongs to the comparison that was open
+        self.open_file = entry.file
+        reset = self.show(result)
+        self.refresh()
+        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(entry.saved))
+        self.say(f"{entry.player} on {entry.fight}, compared {when}.{reset}")
+
+    def remove_saved(self):
+        """Take the selected comparison out of the history. Its page stays open until another is chosen."""
+        file = next(iter(self.past.selection()), None)
+        if not file:
+            return
+        entry = self.saved[file]
+        try:
+            history.delete(entry.file)
+        except c.UserError as e:
+            self.say(str(e), error=True)
+            return
+        if file == str(self.open_file):
+            self.open_file = None
+        self.list_saved()
+        self.refresh()
+        self.say(f"Removed {entry.player} on {entry.fight} from the history.")
+
     def show(self, result):
+        """Put a comparison on the page. Returns what to tell the user if their picked cooldowns were dropped."""
         self.result = result
         self.automatic = list(result.cooldowns)
         reset = False
@@ -796,10 +883,7 @@ class App:
         if self.root.focus_get() in (self.compare_button, self.root, None):
             self.pages.focus_set()  # the arrow keys now switch between players
             self.pages.focus("all")
-        left = f" {self.api.remaining} requests left." if self.api.remaining is not None else ""
-        back = " Nobody used the cooldowns you picked, so the automatic choice is back." if reset else ""
-        count = len(result.tops)
-        self.say(f"Compared {result.me.name} with {count} top player{'' if count == 1 else 's'}.{left}{back}")
+        return " Nobody used the cooldowns you picked, so the automatic choice is back." if reset else ""
 
     def selected_top(self):
         picked = self.pages.selection()

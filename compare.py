@@ -786,6 +786,7 @@ class Comparison:
     spec: str = ""
     cls: str = ""
     fight: str = ""
+    key: str = ""  # the same for every comparison of this fight, player and measure
 
     def page(self, top=None, limit=20):
         """The report as text: against everyone, or against one top player."""
@@ -837,7 +838,8 @@ def build_comparison(api, link, fight, player, top=10, metric=None, spec=None, t
              f"{'' if fight.get('kill') else ', WIPE compared with kills'})")
     return Comparison(me, tops, skipped, metric, title, timing,
                       pick_cooldowns(cooldowns, me, tops) if timing else [], spec_row["name"], class_row["name"],
-                      title.split(": ", 1)[1])
+                      title.split(": ", 1)[1],
+                      f"{link.code}-{fight['id']}-{player['id']}-{metric}".replace(":", "_"))
 
 
 def run(args):

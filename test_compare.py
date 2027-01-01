@@ -58,6 +58,7 @@ class ParseUrl(unittest.TestCase):
 class UnknownReport(unittest.TestCase):
     def test_says_what_to_check(self):
         error = urllib.error.HTTPError("https://x/?api_key=secret", 400, "Bad Request", {}, None)
+        self.addCleanup(error.close)
         with mock.patch("urllib.request.urlopen", side_effect=error), self.assertRaises(c.UserError) as caught:
             c.load_report(c.Api("secret"), c.parse_url("AAAAAAAAAAAAAAAA"))
         self.assertIn("can't find that report", str(caught.exception))
