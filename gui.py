@@ -518,7 +518,7 @@ class App:
         body = ttk.Frame(root, padding=(16, 0))
         body.pack(fill="both", expand=True)
         mac = sys.platform == "darwin"
-        self.layout, self.dragging, self.placing = self.saved_layout(), False, None
+        self.layout, self.dragging, self.placing, self.placed = self.saved_layout(), False, None, None
         divider = dict(bg=LINE, bd=0, sashrelief="flat", sashpad=0, opaqueresize=True)
         self.panes = tk.PanedWindow(body, orient="horizontal", **divider)
         self.panes.pack(fill="both", expand=True)
@@ -683,8 +683,9 @@ class App:
 
     def place_soon(self):
         """Once the window has settled, as Tk shares out the new space itself first."""
-        if not self.placing:
-            self.placing = self.root.after_idle(self.place_dividers)
+        # Macs also report changes when the size is the same. Answering those would go on forever.
+        if not self.placing and self.placed != (self.panes.winfo_width(), self.lists.winfo_height()):
+            self.placing = self.root.after(10, self.place_dividers)
 
     def place_dividers(self):
         """Apply the chosen sizes, leaving room for the report and for both lists."""
@@ -694,7 +695,7 @@ class App:
         if self.dragging:
             return
         scale = self.controls or self.display
-        room, height = self.panes.winfo_width(), self.lists.winfo_height()
+        room, height = self.placed = self.panes.winfo_width(), self.lists.winfo_height()
         if room > 1:
             least = min(round(150 * scale), room // 2)
             width = min(max(round(self.layout["width"] * scale), least), room // 2)

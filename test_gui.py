@@ -179,6 +179,15 @@ class Gui(unittest.TestCase):
         app.move_button.invoke()
         self.assertEqual(order(), [str(app.side), str(app.sheet)])
 
+    def test_dividers_are_left_alone_when_the_size_is_the_same(self):
+        app = self.app
+        app.place_dividers()
+        app.place_soon()
+        self.assertIsNone(app.placing)
+        app.placed = (1, 2)
+        app.place_soon()
+        self.assertIsNotNone(app.placing)
+
     def test_damaged_layout_is_ignored(self):
         for text in ("", "[]", '{"side": "up", "width": 300, "split": 0.5}', '{"side": "left", "width": "x"}'):
             gui.LAYOUT_FILE.write_text(text)
