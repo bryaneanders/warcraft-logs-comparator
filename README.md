@@ -67,7 +67,8 @@ such as `--start`, `--end`, `--top`, `--each`, `--timing` and `--cooldowns`.
 
 **Query in DuckDB** in the window (Linux only for now), or `export.py` on the command line, saves every event of a fight
 (damage, healing, casts, buffs, deaths and more, for everyone in the raid and their enemies) as Parquet files. Both need
-the [DuckDB command line program](https://duckdb.org/install). Add `--open` to have `export.py` open the terminal too.
+the [DuckDB command line program](https://duckdb.org/install); if it's missing, the button shows how to install it. Add
+`--open` to have `export.py` open the terminal too.
 
     python3 export.py CODE --fight 14
     duckdb CODE/report.duckdb
