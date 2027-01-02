@@ -62,6 +62,10 @@ jobs:
           else
             options+=(--onefile)
           fi
+          if [ "$RUNNER_OS" = Windows ]; then
+            python windows_version.py "$GITHUB_REF_NAME" version.txt
+            options+=(--version-file version.txt)
+          fi
           python -m PyInstaller "${options[@]}" gui.py
 
       - name: Check that the Mac app is for both kinds of Mac
@@ -69,6 +73,15 @@ jobs:
         run: |
           lipo dist/WarcraftLogComparator.app/Contents/MacOS/WarcraftLogComparator -verify_arch x86_64 arm64
           codesign --verify --deep --strict dist/WarcraftLogComparator.app
+
+      - name: Check the name and version Windows shows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $info = (Get-Item dist/WarcraftLogComparator.exe).VersionInfo
+          $info | Format-List ProductName, ProductVersion, FileVersion
+          $expected = if ($env:GITHUB_REF_NAME -cmatch '^v(\d+\.\d+\.\d+)$') { $Matches[1] } else { '0.0.0' }
+          if ($info.ProductName -ne 'Warcraft Log Comparator' -or $info.ProductVersion -ne $expected) { exit 1 }
 
       - name: Check that the app starts
         timeout-minutes: 3

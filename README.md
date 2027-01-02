@@ -107,6 +107,30 @@ fights you haven't opened from the window for 30 days. They're safe to delete yo
 Warcraft Logs limits how many requests you can make. A first comparison uses about 6 per top player, or a few more for healers; top logs are then
 kept on your computer, so repeating it uses only a few.
 
+## Privacy
+
+The app connects only to Warcraft Logs, and only to load the reports and rankings you ask for. It sends them your API key
+and the details of those reports; their own privacy policy covers what they do with it.
+It collects no usage statistics, and nothing is sent to the author of this app.
+
+Your key, settings, history and exported fights stay on your computer, along with the logs it keeps to save requests. There
+is no installer: to remove everything, delete the app and these folders.
+
+| System | Folders |
+| --- | --- |
+| Windows | `%LOCALAPPDATA%\warcraft-logs-comparator` |
+| Mac | `~/Library/Application Support/warcraft-logs-comparator` and `~/Library/Caches/warcraft-logs-comparator` |
+| Linux | `~/.config/warcraft-logs-comparator` and `~/.cache/warcraft-logs-comparator` |
+
+## Code signing policy
+
+The apps aren't signed yet. Releases are built from this repository by
+[GitHub Actions](https://github.com/bryaneanders/warcraft-logs-comparator/actions), never on someone's own computer, and
+`SHA256SUMS.txt` lists the checksum of each file.
+
+- Committer and reviewer: [bryaneanders](https://github.com/bryaneanders)
+- Release approver: [bryaneanders](https://github.com/bryaneanders)
+
 ## Building
 
     python3 -m unittest
