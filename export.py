@@ -116,12 +116,17 @@ def load_rows(api, code, fight, actors, log):
 
 # -------------------------------------------------------------- DuckDB
 
+INSTALL_PAGE = "https://duckdb.org/install"
+INSTALL_COMMAND = "curl https://install.duckdb.org | sh"  # DuckDB's own, for Linux and the Mac
+
+
 def find_duckdb():
-    # An app started from the Mac's Finder isn't told about the folders where DuckDB is usually installed.
-    usual = ["/opt/homebrew/bin", "/usr/local/bin", str(Path.home() / ".duckdb" / "cli" / "latest")]
+    # An app started from a menu or the Mac's Finder isn't told about all the folders where DuckDB is usually installed.
+    usual = ["/opt/homebrew/bin", "/home/linuxbrew/.linuxbrew/bin", "/usr/local/bin",
+             str(Path.home() / ".local" / "bin"), str(Path.home() / ".duckdb" / "cli" / "latest")]
     program = shutil.which("duckdb") or shutil.which("duckdb", path=os.pathsep.join(usual))
     if not program:
-        raise c.UserError("This needs DuckDB's command line program. Get it from https://duckdb.org/install")
+        raise c.UserError(f"DuckDB wasn't found. Install its command line program from {INSTALL_PAGE}")
     return program
 
 

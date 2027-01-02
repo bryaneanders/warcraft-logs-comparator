@@ -525,6 +525,30 @@ class Gui(unittest.TestCase):
         download.assert_not_called()
         opened.assert_called_once()
 
+    def test_query_without_duckdb_explains_how_to_get_it(self):
+        self.load()
+        missing = c.UserError("DuckDB wasn't found.")
+        with mock.patch.object(export, "find_duckdb", side_effect=missing), \
+                mock.patch.object(export, "export") as download:
+            self.app.query_button.invoke()
+            dialog = self.app.duckdb_dialog
+            self.app.query_button.invoke()
+            self.assertIs(self.app.duckdb_dialog, dialog)  # not a second one
+            dialog.again_button.invoke()
+            self.assertEqual(str(dialog.note["text"]), "DuckDB wasn't found.")
+        download.assert_not_called()
+        self.assertFalse(self.app.busy)
+
+        with mock.patch.object(export, "find_duckdb", return_value="duckdb"):
+            self.app.busy = True
+            dialog.again_button.invoke()
+            self.assertIn("current download", str(dialog.note["text"]))
+            self.app.busy = False
+            with mock.patch.object(self.app, "query") as query:
+                dialog.again_button.invoke()
+        query.assert_called_once()
+        self.assertFalse(dialog.winfo_exists())
+
     def test_query_shows_problems(self):
         _, opened = self.query(saved=False, side_effect=c.UserError("limit used up"))
         opened.assert_not_called()

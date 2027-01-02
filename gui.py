@@ -324,6 +324,57 @@ class KeyDialog(tk.Toplevel):
         self.destroy()
 
 
+class DuckDBDialog(tk.Toplevel):
+    """Explain how to install DuckDB. Try again calls done, which raises UserError if it's still missing."""
+
+    def __init__(self, parent, done, scale):
+        super().__init__(parent, bg=WINDOW, padx=20, pady=20)
+        self.done = done
+        self.title("DuckDB isn't installed")
+        self.resizable(False, False)
+        self.transient(parent)
+        wrap = 440
+        ttk.Label(self, wraplength=wrap, text=(
+            "Querying a fight needs DuckDB, a free program that isn't part of this app.")).pack(anchor="w")
+        if sys.platform != "win32":
+            ttk.Label(self, wraplength=wrap, text="To install it, run this in a terminal:").pack(
+                anchor="w", pady=(14, 0))
+            row = ttk.Frame(self)
+            row.pack(fill="x", pady=(6, 0))
+            self.copy_button = ttk.Button(row, text="Copy", command=self.copy)
+            self.copy_button.pack(side="right", padx=(8, 0))
+            command = ttk.Entry(row, width=40)
+            command.insert(0, export.INSTALL_COMMAND)
+            command.configure(state="readonly")
+            command.pack(side="left", fill="x", expand=True)
+        ttk.Button(self, text="Open DuckDB's install page", command=lambda: webbrowser.open(export.INSTALL_PAGE)).pack(
+            anchor="w", pady=(14, 16))
+        self.note = ttk.Label(self, wraplength=wrap, style="Muted.TLabel",
+                              text="Then choose Try again. There's no need to restart this app.")
+        self.note.pack(anchor="w")
+        buttons = ttk.Frame(self)
+        buttons.pack(fill="x", pady=(18, 0))
+        self.again_button = ttk.Button(buttons, text="Try again", style="Main.TButton", command=self.again)
+        self.again_button.pack(side="right")
+        ttk.Button(buttons, text="Cancel", command=self.destroy).pack(side="right", padx=8)
+        self.bind("<Escape>", lambda e: self.destroy())
+        resize_spacing(self, scale)
+        self.again_button.focus()
+
+    def copy(self):
+        self.clipboard_clear()
+        self.clipboard_append(export.INSTALL_COMMAND)
+        self.copy_button.configure(text="Copied")
+
+    def again(self):
+        try:
+            self.done()
+        except c.UserError as e:
+            self.note.configure(text=str(e), foreground=BEHIND_TEXT)
+            return
+        self.destroy()
+
+
 class CooldownPicker(tk.Toplevel):
     """Pick the abilities to compare. Calls done with a list of names, or None for the automatic choice."""
 
@@ -440,6 +491,7 @@ class App:
         self.root = root
         self.results = queue.Queue()
         self.link = self.report = self.api = self.whole = self.result = self.picker = self.key_dialog = None
+        self.duckdb_dialog = None
         self.open_file = None  # the history entry on show
         self.loaded_url = ""
         self.fights, self.players = [], []
@@ -919,12 +971,16 @@ class App:
 
     def query(self):
         """Open a terminal with DuckDB on the chosen fight's events, downloading them the first time."""
+        try:
+            program = export.find_duckdb()
+        except c.UserError:
+            self.ask_duckdb()
+            return
         api, link, report, fight = self.api, self.link, self.report, self.fights[self.fight_box.current()]
         folder = export.FOLDER / link.code.replace(":", "_")
         self.say("Opening DuckDB...")
 
         def work():
-            program = export.find_duckdb()
             export.mark_opened(folder, fight)
             export.tidy(export.FOLDER)
             if not export.is_saved(folder, fight):
@@ -933,6 +989,19 @@ class App:
             export.open_duckdb(program, folder, fight)
 
         self.start(work, lambda done: self.say(f"DuckDB is open with fight {fight['id']}."))
+
+    def ask_duckdb(self):
+        if self.duckdb_dialog and self.duckdb_dialog.winfo_exists():
+            self.duckdb_dialog.lift()
+            return
+
+        def done():
+            export.find_duckdb()
+            if self.busy:
+                raise c.UserError("DuckDB is installed. Try again when the current download has finished.")
+            self.query()
+
+        self.duckdb_dialog = DuckDBDialog(self.root, done, self.controls)
 
     # --------------------------------------------------------- report
 
